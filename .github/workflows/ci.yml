@@ -25,9 +25,5 @@ jobs:
         run: uv run pytest -q
       - name: Assembled notebook has no answerkey import
         run: |
-          if [ -f scripts/assemble_notebook.py ]; then
-            uv run python scripts/assemble_notebook.py --no-execute
-            uv run python scripts/check_notebooks.py --assembled build/Team7_AnswerKey.ipynb
-          else
-            echo "scripts/assemble_notebook.py does not exist yet; skipping"
-          fi
+          uv run python scripts/assemble_notebook.py --no-execute
+          uv run python scripts/check_notebooks.py --assembled build/Team7_AnswerKey.ipynb
