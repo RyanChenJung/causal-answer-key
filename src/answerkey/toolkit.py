@@ -211,9 +211,33 @@ ADJUSTMENT_SETS = {
 }
 
 
+N_CC = 48_899  # complete cases (spec §3)
+N_DRAWS = 50  # production draws per scenario (spec §6.4)
+
+
+def _z(s):
+    s = np.asarray(s, dtype=float)
+    return (s - s.mean()) / s.std(ddof=1)
+
+
+def targeting_score(cc, scenario):
+    """The §6.3 targeting score for 'A', 'B' or 'C'; z() standardizes on the complete cases."""
+    if len(cc) != N_CC:
+        raise ValueError(f"targeting scores are defined on the {N_CC:,} complete cases, got {len(cc):,} rows")
+    if scenario == "A":
+        return _z(np.log1p(cc.freq)) - _z(cc.mrm2) + _z(np.log1p(cc.hpa))
+    if scenario == "B":
+        rules = (1.5 * ((cc.mrm2 <= 6) & (cc.freq >= 5)) - 1.0 * (cc.dormant == 1)
+                 + 0.8 * ((cc.hpa > 50) & (cc.years > 5)))
+        return _z(rules)
+    if scenario == "C":
+        return -1.5 * _z(np.log1p(cc.mrm2))
+    raise ValueError(f"unknown scenario {scenario!r}")
+
+
 def targeting_p(cc, scenario):
-    """True targeting probability p(X) for scenario 'A', 'B' or 'C' (array of len(cc))."""
-    raise NotImplementedError("[C1]")
+    """True targeting probability p(X) = logistic(γ · score), γ = 1, for 'A', 'B' or 'C' (array of len(cc))."""
+    return 1 / (1 + np.exp(-targeting_score(cc, scenario)))
 
 
 def production_child(scenario, d):
@@ -223,15 +247,62 @@ def production_child(scenario, d):
 
 def osrct_keep(p, treatment, child_index):
     """(keep mask, draw_seed) for one child seed, per spec §6.4."""
-    raise NotImplementedError("[C1]")
+    p, treated = np.asarray(p, dtype=float), np.asarray(treatment) == 1
+    if len(p) != N_CC or len(treated) != N_CC:
+        raise ValueError(f"p and treatment must have the {N_CC:,} complete-case rows in file order")
+    child = np.random.SeedSequence(SEED).spawn(160)[child_index]
+    u = np.random.default_rng(child).random(N_CC)
+    keep = np.where(treated, u < p / 2, u < 1 - p)
+    draw_seed = int(child.generate_state(1)[0] % 2**31)
+    return keep, draw_seed
+
+
+# %% [markdown]
+# **The draw cache** (spec §6.4, §12.8). `write_osrct_draws` computes the true p and the kept masks of
+# all 150 production draws and saves them to `results/osrct_draws.npz`, which is committed; it was run
+# once and never needs to run again. `load_draw` reads that file and returns one draw's kept rows.
+
+# %%
+OSRCT_DRAWS = "osrct_draws.npz"
+
+
+def build_osrct_draws(df):
+    """The §12.8 arrays: p_A/B/C (48,899,), keep_A/B/C (50, 48,899) and draw_seed (3, 50)."""
+    cc = complete_cases(df)
+    arrays = {"draw_seed": np.zeros((len(SCENARIOS), N_DRAWS), dtype=np.uint32)}
+    for i, s in enumerate(SCENARIOS):
+        p = targeting_p(cc, s)
+        arrays[f"p_{s}"] = p
+        arrays[f"keep_{s}"] = np.zeros((N_DRAWS, N_CC), dtype=bool)
+        for d in range(N_DRAWS):
+            arrays[f"keep_{s}"][d], arrays["draw_seed"][i, d] = osrct_keep(p, cc.treatment, production_child(s, d))
+    return arrays
+
+
+def write_osrct_draws(df):
+    """Write results/osrct_draws.npz (never under results/dev/: it is the same in every mode)."""
+    path = results_path(OSRCT_DRAWS, dev=False)
+    np.savez_compressed(path, **build_osrct_draws(df))
+    return path
+
+
+_draw_cache = {}
 
 
 def load_draw(df, scenario, d):
     """(kept rows of with_features(complete_cases(df)), true p of the kept rows, draw_seed)."""
-    raise NotImplementedError("[C1]")
+    s = "C" if scenario == "Cproxy" else scenario
+    if not _draw_cache:
+        with np.load(results_path(OSRCT_DRAWS, dev=False)) as f:
+            _draw_cache.update({k: f[k] for k in f.files})
+    keep = _draw_cache[f"keep_{s}"][d]
+    rows = with_features(complete_cases(df))[keep].reset_index(drop=True)
+    return rows, _draw_cache[f"p_{s}"][keep], int(_draw_cache["draw_seed"][SCENARIOS.index(s), d])
 
 
-__all__ += ["SCENARIOS", "ADJUSTMENT_SETS", "targeting_p", "production_child", "osrct_keep", "load_draw"]
+__all__ += ["SCENARIOS", "ADJUSTMENT_SETS", "N_CC", "N_DRAWS", "targeting_score", "targeting_p",
+            "production_child", "osrct_keep", "OSRCT_DRAWS", "build_osrct_draws", "write_osrct_draws",
+            "load_draw"]
 
 # %% [markdown]
 # ## Nuisance helpers [C2] (spec §6.6)
