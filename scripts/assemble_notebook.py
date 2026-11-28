@@ -10,6 +10,7 @@ Usage:
     RUN_MODE=cache uv run python scripts/assemble_notebook.py --execute --html         # export
 """
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -66,6 +67,8 @@ def execute(nb):
     spec_dir = Path(KernelSpecManager().find_kernel_specs()["python3"])
     if not spec_dir.resolve().is_relative_to(Path(sys.prefix).resolve()):
         raise SystemExit(f"the 'python3' kernel at {spec_dir} is not this environment's; run via `uv run`")
+    # The kernel inherits our environment. With MPLBACKEND=Agg (AGENTS.md), figures never reach the HTML.
+    os.environ["MPLBACKEND"] = "module://matplotlib_inline.backend_inline"
     NotebookClient(nb, timeout=None, kernel_name="python3",
                    resources={"metadata": {"path": str(BUILD)}}).execute()
     stderr = [i for i, c in enumerate(nb.cells) if c.cell_type == "code"
