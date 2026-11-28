@@ -47,6 +47,9 @@ def test_clipped_classifier_clips_column_1_and_mirrors_column_0(data):
     np.testing.assert_array_equal(model.predict(X), (proba[:, 1] > 0.5).astype(int))
     assert not hasattr(model.base, "classes_")  # fit works on a clone, never on the constructor argument
 
+    narrow = ClippedClassifier(LogisticRegression(C=np.inf, max_iter=2000), lo=0.1, hi=0.8).fit(X, T)
+    np.testing.assert_allclose(narrow.predict_proba(X)[:, 1], np.clip(raw, 0.1, 0.8))
+
 
 def test_clipped_classifier_works_as_econml_model_t(data):
     from econml.dml import LinearDML
