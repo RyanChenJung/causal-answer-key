@@ -195,10 +195,9 @@ __all__ += ["FIGURE_NAMES", "FIGSIZE", "set_plot_style", "save_figure"]
 
 # %% [markdown]
 # ## OSRCT sampler [C1] (spec §6.1 to §6.4)
-# `z()` standardizes on the complete cases with the sample SD (`ddof=1`), as in the pilot.
-# `targeting_p` gives the true p per scenario. `osrct_keep` turns one child seed into a kept mask
-# and a draw seed. `load_draw` returns the kept rows for a production draw from `osrct_draws.npz`
-# (`'Cproxy'` uses C's mask and draw seed).
+# Each scenario hides the randomization in its own way. A targeting score gives every person a true
+# p(X); a treated person is kept with probability p/2 and a control person with 1 − p, so the kept
+# sample looks targeted while its true ATE stays the experiment's. `'Cproxy'` reuses C's draws.
 
 # %%
 SCENARIOS = ("A", "B", "C")
@@ -209,12 +208,15 @@ ADJUSTMENT_SETS = {
     "Cproxy": [f for f in FEATURES if f != "mrm2"],
     "RCT": FEATURES,
 }
-
-
 N_CC = 48_899  # complete cases (spec §3)
 N_DRAWS = 50  # production draws per scenario (spec §6.4)
 
+# %% [markdown]
+# **`targeting_score`** is the §6.3 score of each scenario. `z()` standardizes on the 48,899 complete
+# cases with the sample SD (`ddof=1`), as in the pilot. Columns are cast to float64 first: the file
+# stores `hpa` as float32 and `freq` as int16, and float32 `log1p` can differ between machines.
 
+# %%
 def _z(s):
     s = np.asarray(s, dtype=float)
     return (s - s.mean()) / s.std(ddof=1)
@@ -224,27 +226,38 @@ def targeting_score(cc, scenario):
     """The §6.3 targeting score for 'A', 'B' or 'C'; z() standardizes on the complete cases."""
     if len(cc) != N_CC:
         raise ValueError(f"targeting scores are defined on the {N_CC:,} complete cases, got {len(cc):,} rows")
+    hpa, freq, years, mrm2, dormant = (cc[c].to_numpy(dtype=float) for c in ("hpa", "freq", "years", "mrm2", "dormant"))
     if scenario == "A":
-        return _z(np.log1p(cc.freq)) - _z(cc.mrm2) + _z(np.log1p(cc.hpa))
+        return _z(np.log1p(freq)) - _z(mrm2) + _z(np.log1p(hpa))
     if scenario == "B":
-        rules = (1.5 * ((cc.mrm2 <= 6) & (cc.freq >= 5)) - 1.0 * (cc.dormant == 1)
-                 + 0.8 * ((cc.hpa > 50) & (cc.years > 5)))
-        return _z(rules)
+        return _z(1.5 * ((mrm2 <= 6) & (freq >= 5)) - 1.0 * (dormant == 1) + 0.8 * ((hpa > 50) & (years > 5)))
     if scenario == "C":
-        return -1.5 * _z(np.log1p(cc.mrm2))
+        return -1.5 * _z(np.log1p(mrm2))
     raise ValueError(f"unknown scenario {scenario!r}")
 
+# %% [markdown]
+# **`targeting_p`** turns the score into the true targeting probability p(X) = logistic(γ · score), with γ = 1.
 
+# %%
 def targeting_p(cc, scenario):
-    """True targeting probability p(X) = logistic(γ · score), γ = 1, for 'A', 'B' or 'C' (array of len(cc))."""
+    """True targeting probability p(X) for 'A', 'B' or 'C' (array of len(cc))."""
     return 1 / (1 + np.exp(-targeting_score(cc, scenario)))
 
+# %% [markdown]
+# **`production_child`** maps a production draw to its child seed in `SeedSequence(20261208).spawn(160)`.
+# Children 150 to 159 are for smoke tests and nuisance-quality checks (spec §6.4).
 
+# %%
 def production_child(scenario, d):
     """Index into SeedSequence(SEED).spawn(160) for production draw d of 'A', 'B' or 'C'."""
     return {"A": 0, "B": 1, "C": 2}[scenario] * 50 + d
 
+# %% [markdown]
+# **`osrct_keep`** draws one sample from one child seed: `u` is uniform, a treated person is kept if
+# u < p/2 and a control person if u < 1 − p. It also returns the draw seed, which every learner uses as
+# its `random_state` and as the fold seed.
 
+# %%
 def osrct_keep(p, treatment, child_index):
     """(keep mask, draw_seed) for one child seed, per spec §6.4."""
     p, treated = np.asarray(p, dtype=float), np.asarray(treatment) == 1
@@ -256,11 +269,9 @@ def osrct_keep(p, treatment, child_index):
     draw_seed = int(child.generate_state(1)[0] % 2**31)
     return keep, draw_seed
 
-
 # %% [markdown]
-# **The draw cache** (spec §6.4, §12.8). `write_osrct_draws` computes the true p and the kept masks of
-# all 150 production draws and saves them to `results/osrct_draws.npz`, which is committed; it was run
-# once and never needs to run again. `load_draw` reads that file and returns one draw's kept rows.
+# **`build_osrct_draws`** computes the true p and the kept masks of all 150 production draws, in the
+# §12.8 layout of `results/osrct_draws.npz`.
 
 # %%
 OSRCT_DRAWS = "osrct_draws.npz"
@@ -278,19 +289,29 @@ def build_osrct_draws(df):
             arrays[f"keep_{s}"][d], arrays["draw_seed"][i, d] = osrct_keep(p, cc.treatment, production_child(s, d))
     return arrays
 
+# %% [markdown]
+# **`write_osrct_draws`** saves those arrays. Like every §12.8 file it goes under `results/dev/` in dev
+# mode; the committed `results/osrct_draws.npz` was written once with `RUN_MODE=full` and is never rewritten.
 
+# %%
 def write_osrct_draws(df):
-    """Write results/osrct_draws.npz (never under results/dev/: it is the same in every mode)."""
-    path = results_path(OSRCT_DRAWS, dev=False)
+    """Write osrct_draws.npz under results/ (results/dev/ in dev mode)."""
+    path = results_path(OSRCT_DRAWS)
     np.savez_compressed(path, **build_osrct_draws(df))
     return path
 
+# %% [markdown]
+# **`load_draw`** returns one production draw from the committed cache, in every run mode: the kept
+# rows with their features, the kept rows' true p and the draw seed.
 
+# %%
 _draw_cache = {}
 
 
 def load_draw(df, scenario, d):
     """(kept rows of with_features(complete_cases(df)), true p of the kept rows, draw_seed)."""
+    if not 0 <= d < N_DRAWS:
+        raise ValueError(f"production draw d must be in 0..{N_DRAWS - 1}, got {d}")
     s = "C" if scenario == "Cproxy" else scenario
     if not _draw_cache:
         with np.load(results_path(OSRCT_DRAWS, dev=False)) as f:
