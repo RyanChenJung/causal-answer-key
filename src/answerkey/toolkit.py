@@ -9,10 +9,15 @@
 # %%
 import hashlib
 import os
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+# DoWhy, EconML and CausalML import tqdm.auto, which warns inside Jupyter when ipywidgets is missing.
+# Silence that one message so the HTML stays free of warnings (spec §12.4).
+warnings.filterwarnings("ignore", message="IProgress not found")
 
 __all__ = [
     "DATA_FILE", "DATA_SHA256", "CORE_COVARIATES", "FEATURES", "SEED", "FROZEN",
@@ -420,24 +425,134 @@ def ci_row(estimate_pp, ci_lo_pp=np.nan, ci_hi_pp=np.nan):
 __all__ += ["ESTIMATOR_IDS", "CANDIDATES", "CPROXY_ESTIMATORS", "ESTIMATORS", "register", "ci_row"]
 
 # %% [markdown]
-# ## Fitted-object helpers for refuters and sensitivity [C3, C4b] (spec §7)
-# `fit_e1` returns DoWhy's `(model, estimand, estimate)` for E1; `econml_route` does the same for E8 or
-# E9 through DoWhy's EconML route; `fit_e9` returns the fitted `LinearDML`.
+# ## EconML candidates E8 to E10 [C4b] (spec §6.5 to §6.7)
+# The three EconML candidates fit their own nuisance models inside EconML, on the shared folds. They
+# get X = the scenario's adjustment set, so the number they report is the ATE (spec §6.7).
+#
+# **`econml_params`** builds each candidate's constructor arguments from `FROZEN` and the shared
+# splitter (spec §6.6). The direct calls and the DoWhy route both use it, so the two cannot drift
+# apart. `FOREST` holds the pre-registered causal-forest settings, which §8 reuses.
+
+# %%
+from econml.dml import CausalForestDML, LinearDML
+from econml.dr import LinearDRLearner
+from lightgbm import LGBMRegressor
+
+FOREST = dict(n_estimators=500, min_samples_leaf=50, max_samples=0.45, honest=True, n_jobs=1)
+ECONML_CLASSES = {"E8": LinearDRLearner, "E9": LinearDML, "E10": CausalForestDML}
+
+
+def econml_params(est_id, draw_seed):
+    """Constructor arguments for E8, E9 or E10, as fresh objects: FROZEN LightGBM nuisances seeded with
+    draw_seed, and cv = make_splitter(draw_seed)."""
+    outcome = LGBMRegressor(**FROZEN, random_state=draw_seed)
+    propensity = LGBMClassifier(**FROZEN, random_state=draw_seed)
+    shared = dict(cv=make_splitter(draw_seed), mc_iters=1, random_state=draw_seed)
+    if est_id == "E8":
+        return dict(model_propensity=propensity, model_regression=outcome, min_propensity=0.01, **shared)
+    dml = dict(model_y=outcome, model_t=ClippedClassifier(propensity, lo=0.01, hi=0.99),
+               discrete_treatment=True, **shared)
+    if est_id == "E9":
+        return dml
+    if est_id == "E10":
+        return dict(dml, **FOREST)
+    raise ValueError(f"econml_params covers E8, E9 and E10, got {est_id!r}")
+
+# %% [markdown]
+# **`_econml_arrays`** turns a draw into the numpy arrays EconML gets (spec §6.2): X is the adjustment
+# set, T and Y are the 0/1 treatment and outcome.
+
+# %%
+def _econml_arrays(data, adj):
+    return (data[list(adj)].to_numpy(dtype=float), data["treatment"].to_numpy(),
+            data["gave"].to_numpy(dtype=float))
+
+# %% [markdown]
+# **E8, EconML-DR-LGBM-L.** `LinearDRLearner` with an unclipped LightGBM propensity, which EconML clips
+# at `min_propensity=0.01`. The ATE is the mean CATE over the kept rows, with the CI from `ate_interval`.
+
+# %%
+@register("E8")
+def e8_linear_dr(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y = _econml_arrays(data, adj)
+    est = LinearDRLearner(**econml_params("E8", draw_seed)).fit(Y, T, X=X)
+    lo, hi = est.ate_interval(X, T0=0, T1=1, alpha=0.05)
+    return ci_row(100 * est.ate(X, T0=0, T1=1), 100 * lo, 100 * hi)
+
+# %% [markdown]
+# **`fit_e9`** returns the fitted E9 `LinearDML`. E9 below reads its ATE, and §7 reads its robustness value.
+
+# %%
+def fit_e9(data, adj, draw_seed):
+    X, T, Y = _econml_arrays(data, adj)
+    return LinearDML(**econml_params("E9", draw_seed)).fit(Y, T, X=X)
+
+# %% [markdown]
+# **E9, EconML-R-LGBM-L (LinearDML).** The ATE is the mean CATE over the kept rows, with the CI from
+# `ate_interval`.
+
+# %%
+@register("E9")
+def e9_linear_dml(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X = _econml_arrays(data, adj)[0]
+    est = fit_e9(data, adj, draw_seed)
+    lo, hi = est.ate_interval(X, alpha=0.05)
+    return ci_row(100 * est.ate(X), 100 * lo, 100 * hi)
+
+# %% [markdown]
+# **E10, EconML-CF-LGBM (CausalForestDML).** The estimate and CI come only from `ate__inference()`
+# (spec §6.7). Its point estimate is the forest's doubly robust ATE (`drate=True`, the default), which is
+# a different number from the mean of the forest's CATEs.
+
+# %%
+@register("E10")
+def e10_causal_forest(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y = _econml_arrays(data, adj)
+    inference = CausalForestDML(**econml_params("E10", draw_seed)).fit(Y, T, X=X).ate__inference()
+    lo, hi = inference.conf_int(alpha=0.05)
+    return ci_row(100 * inference.point_estimate.item(), 100 * lo.item(), 100 * hi.item())
+
+# %% [markdown]
+# **`econml_route`** fits E8 or E9 through DoWhy's EconML route (spec §6.5), with the same constructor
+# arguments, and checks that it reproduces the direct fit's ATE to 1e-9. It returns DoWhy's
+# `(model, estimand, estimate)` for the refuters (§7). Read only `estimate.value`, which is on the 0-1
+# outcome scale (multiply by 100 for pp): the route's `get_confidence_intervals()` is per unit, and CIs
+# come from the direct calls.
+
+# %%
+from dowhy import CausalModel
+
+ROUTE_METHODS = {"E8": "backdoor.econml.dr.LinearDRLearner", "E9": "backdoor.econml.dml.LinearDML"}
+
+
+def econml_route(est_id, data, adj, draw_seed):
+    if est_id not in ROUTE_METHODS:
+        raise ValueError(f"the DoWhy route covers E8 and E9, got {est_id!r}")
+    X, T, Y = _econml_arrays(data, adj)
+    direct = ECONML_CLASSES[est_id](**econml_params(est_id, draw_seed)).fit(Y, T, X=X).ate(X)
+    model = CausalModel(data=data[["treatment", "gave", *adj]], treatment="treatment", outcome="gave",
+                        common_causes=list(adj))
+    estimand = model.identify_effect(proceed_when_unidentifiable=True)
+    estimate = model.estimate_effect(
+        estimand, method_name=ROUTE_METHODS[est_id], target_units="ate", effect_modifiers=list(adj),
+        method_params={"init_params": econml_params(est_id, draw_seed), "fit_params": {}})
+    assert abs(estimate.value - direct) < 1e-9, f"{est_id}: DoWhy route {estimate.value!r}, direct {direct!r}"
+    return model, estimand, estimate
+
+
+__all__ += ["FOREST", "ECONML_CLASSES", "econml_params", "fit_e9", "econml_route"]
+
+# %% [markdown]
+# ## Fitted-object helper for refuters and sensitivity [C3] (spec §7)
+# `fit_e1` returns DoWhy's `(model, estimand, estimate)` for E1. Its EconML counterparts, `econml_route`
+# (E8, E9) and `fit_e9`, are in the EconML block above.
 
 # %%
 def fit_e1(data, adj):
     raise NotImplementedError("[C3]")
 
 
-def econml_route(est_id, data, adj, draw_seed):
-    raise NotImplementedError("[C4b]")
-
-
-def fit_e9(data, adj, draw_seed):
-    raise NotImplementedError("[C4b]")
-
-
-__all__ += ["fit_e1", "econml_route", "fit_e9"]
+__all__ += ["fit_e1"]
 
 # %% [markdown]
 # ## Draw-level diagnostics [C7d] (spec §6.10)
