@@ -3,6 +3,6 @@ repos:
     hooks:
       - id: nbstripout
         name: nbstripout (strip notebook outputs)
-        entry: uv run nbstripout
+        entry: uv run nbstripout --keep-id
         language: system
         files: \.ipynb$
