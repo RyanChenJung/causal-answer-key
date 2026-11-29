@@ -381,6 +381,15 @@ def interaction_screen(cc, covariates=CORE_COVARIATES):
     return table, joint_p
 
 # %% [markdown]
+# **`_cell_rates`** turns a scalar giving rate into two equal arms and passes a sequence of cell rates
+# through; `mde_pp` and `n_per_arm` use it.
+
+# %%
+def _cell_rates(p):
+    p = np.atleast_1d(np.asarray(p, dtype=float))
+    return np.repeat(p, 2) if p.size == 1 else p
+
+# %% [markdown]
 # **`mde_pp`** is the course's hand formula for the minimum detectable effect [W2]: MDE = (z_{1−α/2} +
 # z_power) × SE, which is (1.96 + 0.84) × SE at the defaults. SE is the standard error of a difference of
 # proportions, sqrt(Σ p(1 − p) / n) over the compared cells. A scalar `p` and `n_per_arm` mean two equal
@@ -389,11 +398,6 @@ def interaction_screen(cc, covariates=CORE_COVARIATES):
 
 # %%
 from scipy.stats import norm
-
-
-def _cell_rates(p):
-    p = np.atleast_1d(np.asarray(p, dtype=float))
-    return np.repeat(p, 2) if p.size == 1 else p
 
 
 def mde_pp(p, n_per_arm, alpha=0.05, power=0.80):

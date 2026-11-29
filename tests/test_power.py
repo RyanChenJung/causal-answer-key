@@ -62,3 +62,11 @@ def test_normalindpower_cross_check_is_slightly_larger_as_the_spec_expects(input
     cohen_n = NormalIndPower().solve_power(effect_size=proportion_effectsize(p_1to1 + 0.0019, p_1to1),
                                            alpha=0.05, power=0.80, ratio=1)
     assert round(cohen_n, -3) == 92_000 and cohen_n > n_per_arm(p_1to1, 0.19)
+
+
+@pytest.mark.parametrize("alpha, power", [(0.10, 0.80), (0.05, 0.90)])
+def test_n_per_arm_honours_alpha_and_power(alpha, power):
+    p, effect = 0.02075, 0.19
+    n = n_per_arm(p, effect, alpha=alpha, power=power)
+    assert n != n_per_arm(p, effect)
+    assert mde_pp(p, n, alpha=alpha, power=power) <= effect < mde_pp(p, n - 1, alpha=alpha, power=power)
