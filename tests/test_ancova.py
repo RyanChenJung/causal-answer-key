@@ -44,6 +44,7 @@ def test_log_feature_screen_reproduces_the_pilot_sensitivity_row(cc):
     table, joint_p = interaction_screen(with_features(cc), FEATURES)
     assert round(joint_p, 3) == 0.024
     assert list(table.index[table.p_holm < 0.05]) == ["red0"]
+    assert round(table.loc["log_freq", "p_holm"], 3) == 0.295  # Holm, not Bonferroni (0.376)
 
 
 def test_screen_matches_a_literal_transcription_of_section_4_2(cc, screen):
@@ -88,3 +89,31 @@ def test_screen_flags_a_planted_interaction_and_nothing_else():
     assert list(table.index[table.p_holm < 0.05]) == ["x1"]
     assert table.loc["x1", "coef_pp"] == pytest.approx(0.8, abs=0.4)
     assert joint_p < 0.001
+
+
+def hand_holm(p):
+    """Holm step-down: sort, multiply the i-th smallest by (m - i), take the running max, cap at 1."""
+    p = np.asarray(p, dtype=float)
+    order = np.argsort(p)
+    adjusted = np.minimum(1, np.maximum.accumulate((len(p) - np.arange(len(p))) * p[order]))
+    out = np.empty_like(adjusted)
+    out[order] = adjusted
+    return out
+
+
+def test_holm_family_is_the_interactions_only_even_without_an_average_effect():
+    """With no average effect, a family that also held the treatment main effect would change the adjustment."""
+    rng = np.random.default_rng(20261208)
+    n = 200_000
+    x = pd.DataFrame({"x1": rng.normal(size=n), "x2": rng.normal(size=n), "x3": rng.binomial(1, 0.5, size=n)})
+    t = rng.binomial(1, 2 / 3, size=n)
+    toy = x.assign(treatment=t, gave=rng.binomial(1, 0.05 + t * 0.008 * x.x1.clip(-4, 4)))
+    table, _ = interaction_screen(toy, ["x1", "x2", "x3"])
+    np.testing.assert_allclose(table.p_holm, hand_holm(table.p_hc2), rtol=1e-12)
+
+
+def test_screen_does_not_depend_on_the_row_order_or_index(cc, screen):
+    table, joint_p = screen
+    shuffled_table, shuffled_p = interaction_screen(cc.sample(frac=1, random_state=20261208))
+    pd.testing.assert_frame_equal(shuffled_table, table, rtol=1e-8)
+    assert shuffled_p == pytest.approx(joint_p, rel=1e-8)
