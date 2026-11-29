@@ -63,8 +63,8 @@ def find_data_file(name=DATA_FILE):
 
 # %% [markdown]
 # **`load_data`** reads the file with numeric factor codes, checks its SHA-256 and prints it.
-# Codes: `ratio` 0 = control, 1 to 3 = 1:1 to 3:1; `size` 0 = control, 1 = $25k, 2 = $50k,
-# 3 = $100k, 4 = unstated; `ask` 0 = control, 1 = 1x, 2 = 1.25x, 3 = 1.5x (spec §12.2).
+# Codes: `ratio` 0 = control, 1 to 3 = 1:1 to 3:1; `size` 0 = control, 1 = 25k, 2 = 50k,
+# 3 = 100k dollars, 4 = unstated; `ask` 0 = control, 1 = 1x, 2 = 1.25x, 3 = 1.5x (spec §12.2).
 
 # %%
 def load_data(path=None, verbose=True):
