@@ -707,15 +707,39 @@ def interaction_screen(cc, covariates=CORE_COVARIATES):
     return table, joint_p
 
 # %% [markdown]
-# **`mde_pp`** and **`n_per_arm`** are filled by [A4].
+# **`_cell_rates`** turns a scalar giving rate into two equal arms and passes a sequence of cell rates
+# through; `mde_pp` and `n_per_arm` use it.
 
 # %%
+def _cell_rates(p):
+    p = np.atleast_1d(np.asarray(p, dtype=float))
+    return np.repeat(p, 2) if p.size == 1 else p
+
+# %% [markdown]
+# **`mde_pp`** is the course's hand formula for the minimum detectable effect [W2]: MDE = (z_{1−α/2} +
+# z_power) × SE, which is (1.96 + 0.84) × SE at the defaults. SE is the standard error of a difference of
+# proportions, sqrt(Σ p(1 − p) / n) over the compared cells. A scalar `p` and `n_per_arm` mean two equal
+# arms; sequences give one rate and one size per cell (four cells for the red/blue interaction, which is a
+# difference of two differences).
+
+# %%
+from scipy.stats import norm
+
+
 def mde_pp(p, n_per_arm, alpha=0.05, power=0.80):
-    raise NotImplementedError("[A4]")
+    p = _cell_rates(p)
+    n = np.broadcast_to(np.asarray(n_per_arm, dtype=float), p.shape)
+    return float(100 * (norm.ppf(1 - alpha / 2) + norm.ppf(power)) * np.sqrt(np.sum(p * (1 - p) / n)))
 
+# %% [markdown]
+# **`n_per_arm`** inverts `mde_pp`: the size of each arm (or cell, all equal) needed to detect `effect_pp`,
+# rounded up.
 
+# %%
 def n_per_arm(p, effect_pp, alpha=0.05, power=0.80):
-    raise NotImplementedError("[A4]")
+    p = _cell_rates(p)
+    z = norm.ppf(1 - alpha / 2) + norm.ppf(power)
+    return int(np.ceil(np.sum(p * (1 - p)) * (100 * z / effect_pp) ** 2))
 
 
 __all__ += ["centred_covariates", "interaction_screen", "mde_pp", "n_per_arm"]
