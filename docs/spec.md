@@ -613,6 +613,7 @@ causal-answer-key/
 - `ClippedClassifier` (§6.6);
 - the estimator functions, including the reference rows and E5d;
 - the scoring functions;
+- the 50-draw benchmark loop (§12.5);
 - the plotting style (owned by D).
 
 It is written in jupytext percent format, with one function per cell and a markdown cell above each one that says what it does. It defines `__all__`.
@@ -674,7 +675,7 @@ The question comes before the toolkit, so the reader sees what we ask before the
   - the A3-style BIC.
 
 ### 12.5 The benchmark inside the notebook
-- The 50-draw loop's code is fully shown in section 5.
+- The 50-draw loop's code is in the shared toolkit, so the tests can import it and section 1 shows it in full. Section 5 runs it and says what each unit does.
 - `RUN_MODE` is read from the environment variable of the same name and defaults to `"dev"`.
   - `"dev"` runs draws 0 to 2 of every scenario (A, B, C, C-proxy) and writes `results/dev/benchmark_draws.csv`, which is git-ignored. It never writes the production cache.
   - `"full"` computes all 200 units and the §6.11 RCT unit, resuming from `results/benchmark_draws.csv`. The production run uses it.
@@ -870,7 +871,7 @@ Slide wording: *"Go-to rule pre-registered 2026-11-25 (tag `spec-v1`), written a
 
 | Date | Change | Reason | Approved by |
 |---|---|---|---|
-| | | | |
+| 2026-11-29 | §12.2, §12.5: the 50-draw loop's code lives in the shared toolkit (section 1) instead of section 5, which runs it. | The tests must import the loop to check resume, the run modes and the export recheck in CI. The submitted notebook still shows the code in full. No number changes. Raised in the review of PR #70 (C7). | *pending: two approvals on this PR* |
 
 ---
 
