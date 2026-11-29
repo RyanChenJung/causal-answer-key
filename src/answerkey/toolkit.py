@@ -441,11 +441,52 @@ __all__ += ["fit_e1", "econml_route", "fit_e9"]
 
 # %% [markdown]
 # ## Draw-level diagnostics [C7d] (spec §6.10)
+# These are the checks an analyst can run without an answer key. The loop records them on every draw,
+# on the kept rows and the scenario's adjustment set. The three propensity checks use the shared clipped
+# propensity `e_hat` (spec §6.6), the same one the estimators see.
+#
+# **`_max_abs_smd_ipw`** is the largest |SMD| over the adjustment set after Hájek ATE weighting:
+# weights 1/e for treated rows and 1/(1 − e) for control rows, normalized within each arm. The weighted
+# mean difference is divided by the unweighted pooled SD √((var_T + var_C)/2), as in section 3.1.
+
+# %%
+from lightgbm import LGBMRegressor
+from sklearn.metrics import roc_auc_score
+
+
+def _max_abs_smd_ipw(X, T, e_hat):
+    X, treated, e_hat = np.asarray(X, dtype=float), np.asarray(T) == 1, np.asarray(e_hat, dtype=float)
+    mean_t = np.average(X[treated], axis=0, weights=1 / e_hat[treated])
+    mean_c = np.average(X[~treated], axis=0, weights=1 / (1 - e_hat[~treated]))
+    pooled_sd = np.sqrt((X[treated].var(axis=0, ddof=1) + X[~treated].var(axis=0, ddof=1)) / 2)
+    return float(np.max(np.abs(mean_t - mean_c) / pooled_sd))
+
+# %% [markdown]
+# **`_brier_ratio_cv`** fits `LGBMRegressor` on [X, T] out of fold (the draw's splitter, stratified on the
+# outcome), clips its predictions to [1e-6, 1 − 1e-6], and divides its Brier score by the constant
+# model's, ȳ(1 − ȳ). A ratio of 1.0 or more means the covariates and treatment carry no signal.
+
+# %%
+def _brier_ratio_cv(X, T, Y, draw_seed):
+    model = LGBMRegressor(**FROZEN, random_state=draw_seed)
+    y_hat = cross_val_predict(model, np.column_stack([X, T]), Y, cv=make_splitter(draw_seed))
+    y_hat = np.clip(y_hat, 1e-6, 1 - 1e-6)
+    return float(np.mean((Y - y_hat) ** 2) / np.mean((Y - Y.mean()) ** 2))
+
+# %% [markdown]
+# **`draw_diagnostics`** returns the four `results/diagnostics_draws.csv` values for one draw (spec §12.8).
+# `share_ps_outside` is a share between 0 and 1; the flag rules (§6.10) are applied later, in the cross-tab.
 
 # %%
 def draw_diagnostics(data, adj, e_hat, draw_seed):
     """dict(share_ps_outside, max_abs_smd_ipw, ps_auc_cv, brier_ratio_cv) for one draw."""
-    raise NotImplementedError("[C7d]")
+    X = data[list(adj)].to_numpy(dtype=float)
+    T, Y = data["treatment"].to_numpy(), data["gave"].to_numpy(dtype=float)
+    e_hat = np.asarray(e_hat, dtype=float)
+    return dict(share_ps_outside=float(np.mean((e_hat < 0.05) | (e_hat > 0.95))),
+                max_abs_smd_ipw=_max_abs_smd_ipw(X, T, e_hat),
+                ps_auc_cv=float(roc_auc_score(T, e_hat)),
+                brier_ratio_cv=_brier_ratio_cv(X, T, Y, draw_seed))
 
 
 __all__ += ["draw_diagnostics"]
