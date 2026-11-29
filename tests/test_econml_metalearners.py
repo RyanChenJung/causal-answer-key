@@ -1,8 +1,10 @@
 """EconML meta-learners E5, E5d, E6 and E7 (spec §6.5, §6.6; ticket C4a).
 
 Each registered estimator must give exactly the estimate of a learner built here from the spec's text, so a
-changed setting (a missing seed, a classifier as outcome model, an unclipped propensity) shows up as a
-different number."""
+changed learner, LightGBM setting or adjustment set shows up as a different number. The draws are B and C:
+in C the adjustment set is not FEATURES, so a learner that built X from FEATURES would fail. A missing seed
+or an unclipped propensity does not move the number on these draws (subsample = colsample_bytree = 1.0
+leaves LightGBM nothing to draw at random), so the constructor-argument tests below catch those."""
 import numpy as np
 import pytest
 from econml.metalearners import SLearner, TLearner, XLearner
@@ -33,9 +35,14 @@ def spec_learner(est_id, seed):
 
 
 @pytest.fixture(scope="module")
-def draw():
-    data, _, seed = load_draw(load_data(verbose=False), "B", 0)
-    adj = ADJUSTMENT_SETS["B"]
+def df():
+    return load_data(verbose=False)
+
+
+@pytest.fixture(scope="module", params=["B", "C"])
+def draw(df, request):
+    data, _, seed = load_draw(df, request.param, 0)
+    adj = ADJUSTMENT_SETS[request.param]
     return data, adj, seed, data[adj].to_numpy(dtype=float), data.treatment.to_numpy(), data.gave.to_numpy(dtype=float)
 
 
@@ -76,15 +83,17 @@ def _spy(monkeypatch, name):
                                                  ("E5d", "SLearner", ["overall_model"]),
                                                  ("E6", "TLearner", ["models"]),
                                                  ("E7", "XLearner", ["models", "cate_models"])])
-def test_every_outcome_model_is_a_regressor_seeded_with_the_draw_seed(draw, monkeypatch, est_id, cls, models):
+def test_every_outcome_model_has_the_spec_settings_and_the_draw_seed(draw, monkeypatch, est_id, cls, models):
     """The seed check cannot rest on the estimate alone: with subsample = colsample_bytree = 1.0, LightGBM
-    draws nothing at random, so an unseeded model gives the same number (a planted fault showed this)."""
+    draws nothing at random, so an unseeded model gives the same number (a planted fault showed this).
+    The whole parameter dict is compared, so a dropped n_jobs=1 or verbose=-1 fails too."""
     seen = _spy(monkeypatch, cls)
     data, adj, seed, *_ = draw
     ESTIMATORS[est_id](data, adj, seed)
+    expected = spec_learner(est_id, seed)
     for name in models:
         assert isinstance(seen[name], LGBMRegressor), f"{name} must be a regressor (spec §6.6)"
-        assert seen[name].get_params()["random_state"] == seed, f"{name} must be seeded with the draw seed"
+        assert seen[name].get_params() == getattr(expected, name).get_params(), f"{name} settings differ"
 
 
 def test_e7_fits_a_clipped_propensity(draw, monkeypatch):
@@ -94,4 +103,5 @@ def test_e7_fits_a_clipped_propensity(draw, monkeypatch):
     ESTIMATORS["E7"](data, adj, seed)
     model = seen["propensity_model"]
     assert isinstance(model, ClippedClassifier) and (model.lo, model.hi) == (0.01, 0.99)
-    assert isinstance(model.base, LGBMClassifier) and model.base.get_params()["random_state"] == seed
+    assert isinstance(model.base, LGBMClassifier)
+    assert model.base.get_params() == spec_lgbm(LGBMClassifier, seed).get_params()
