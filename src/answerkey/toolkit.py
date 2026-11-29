@@ -515,8 +515,9 @@ def e10_causal_forest(data, adj, draw_seed, *, p_true=None, e_hat=None):
 # %% [markdown]
 # **`econml_route`** fits E8 or E9 through DoWhy's EconML route (spec §6.5), with the same constructor
 # arguments, and checks that it reproduces the direct fit's ATE to 1e-9. It returns DoWhy's
-# `(model, estimand, estimate)` for the refuters (§7). Read only `estimate.value`: the route's
-# `get_confidence_intervals()` is per unit, and CIs come from the direct calls.
+# `(model, estimand, estimate)` for the refuters (§7). Read only `estimate.value`, which is on the 0-1
+# outcome scale (multiply by 100 for pp): the route's `get_confidence_intervals()` is per unit, and CIs
+# come from the direct calls.
 
 # %%
 from dowhy import CausalModel

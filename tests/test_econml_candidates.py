@@ -1,11 +1,14 @@
 """EconML candidates E8 to E10 and the DoWhy route (spec §6.5 to §6.7, Appendix B; ticket C4b)."""
+import nbformat
 import numpy as np
 import pytest
 from econml.dml import CausalForestDML, LinearDML
 from econml.dr import LinearDRLearner
 from lightgbm import LGBMClassifier, LGBMRegressor
+from nbclient import NotebookClient
 from sklearn.model_selection import StratifiedKFold
 
+from answerkey import toolkit
 from answerkey.toolkit import (ADJUSTMENT_SETS, CANDIDATES, CPROXY_ESTIMATORS, ESTIMATORS, ClippedClassifier,
                                econml_params, econml_route, fit_e9, load_data, load_draw, shared_propensity)
 
@@ -126,3 +129,28 @@ def test_econml_route_covers_only_e8_and_e9(df):
     for est_id in ("E10", "E1"):
         with pytest.raises(ValueError):
             econml_route(est_id, data, ADJUSTMENT_SETS["A"], seed)
+
+
+def test_econml_route_raises_when_the_route_and_the_direct_fit_disagree(df, monkeypatch):
+    """The §6.5 assertion must fire: shift only the direct fit's ate(X) by 2e-9 (DoWhy averages effect(X))."""
+    data, _, seed = load_draw(df, "A", 0)
+    ate = LinearDML.ate
+    monkeypatch.setattr(LinearDML, "ate", lambda self, X=None, **kw: ate(self, X, **kw) + 2e-9)
+    with pytest.raises(AssertionError, match="DoWhy route"):
+        econml_route("E9", data, ADJUSTMENT_SETS["A"], seed)
+
+
+def test_c4b_names_are_exported_for_the_star_import():
+    assert {"FOREST", "ECONML_CLASSES", "econml_params", "fit_e9", "econml_route"} <= set(toolkit.__all__)
+
+
+def test_toolkit_import_writes_nothing_to_stderr_in_a_kernel():
+    """Spec §12.4: DoWhy, EconML and CausalML load tqdm.auto, which warns in Jupyter without ipywidgets."""
+    nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell(
+        "import warnings\n"
+        'warnings.filterwarnings("ignore", category=SyntaxWarning)\n'
+        'warnings.filterwarnings("ignore", category=FutureWarning)\n'
+        "from answerkey.toolkit import *")])
+    NotebookClient(nb, timeout=300, kernel_name="python3").execute()
+    stderr = [o.get("text", "") for o in nb.cells[0].outputs if o.get("name") == "stderr"]
+    assert not stderr, stderr
