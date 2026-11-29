@@ -68,8 +68,8 @@ def find_data_file(name=DATA_FILE):
 
 # %% [markdown]
 # **`load_data`** reads the file with numeric factor codes, checks its SHA-256 and prints it.
-# Codes: `ratio` 0 = control, 1 to 3 = 1:1 to 3:1; `size` 0 = control, 1 = $25k, 2 = $50k,
-# 3 = $100k, 4 = unstated; `ask` 0 = control, 1 = 1x, 2 = 1.25x, 3 = 1.5x (spec §12.2).
+# Codes: `ratio` 0 = control, 1 to 3 = 1:1 to 3:1; `size` 0 = control, 1 = 25k, 2 = 50k,
+# 3 = 100k dollars, 4 = unstated; `ask` 0 = control, 1 = 1x, 2 = 1.25x, 3 = 1.5x (spec §12.2).
 
 # %%
 def load_data(path=None, verbose=True):
@@ -608,6 +608,50 @@ def econml_route(est_id, data, adj, draw_seed):
 __all__ += ["FOREST", "ECONML_CLASSES", "econml_params", "fit_e9", "econml_route"]
 
 # %% [markdown]
+# ## CausalML X and R learners E11 and E12 [C5] (spec §6.5 to §6.7)
+# Both learners get the shared cross-fitted propensity through `p=e_hat` (spec §6.6). Only the first
+# element of `estimate_ate` is used, so their CIs are NaN: CausalML's bounds are ignored (spec §6.7).
+#
+# **`_causalml_inputs`** gives the same numpy arrays as EconML, plus the propensity. When the caller
+# passes no `e_hat`, it computes the shared one, because with `p=None` CausalML would silently fit its
+# own ElasticNet propensity.
+
+# %%
+from causalml.inference.meta import BaseRRegressor, BaseXRegressor
+
+
+def _causalml_inputs(data, adj, draw_seed, e_hat):
+    X, T, Y = _econml_arrays(data, adj)
+    if e_hat is None:
+        e_hat = shared_propensity(X, T, draw_seed)
+    return X, T, Y, np.asarray(e_hat, dtype=float)
+
+# %% [markdown]
+# **E11, CausalML-X-LGBM.** `BaseXRegressor` with the frozen LightGBM as every outcome and CATE model.
+# Unlike E7, it gets the cross-fitted propensity instead of fitting one in-sample (spec §6.5).
+
+# %%
+@register("E11")
+def e11_causalml_x(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y, e_hat = _causalml_inputs(data, adj, draw_seed, e_hat)
+    learner = BaseXRegressor(learner=LGBMRegressor(**FROZEN, random_state=draw_seed))
+    return ci_row(100 * learner.estimate_ate(X, T, Y, p=e_hat)[0].item())
+
+# %% [markdown]
+# **E12, CausalML-R-LGBM.** `BaseRRegressor` cannot take our splitter, so it cross-fits on its own
+# `KFold(5, shuffle=True, random_state=draw_seed)`, a known deviation from the shared folds (spec §6.6).
+# Its constructor rejects `cv_n_jobs`, so single-threading is set after construction (spec §6.12).
+
+# %%
+@register("E12")
+def e12_causalml_r(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y, e_hat = _causalml_inputs(data, adj, draw_seed, e_hat)
+    learner = BaseRRegressor(learner=LGBMRegressor(**FROZEN, random_state=draw_seed), n_fold=5,
+                             random_state=draw_seed)
+    learner.cv_n_jobs = 1
+    return ci_row(100 * learner.estimate_ate(X, T, Y, p=e_hat)[0].item())
+
+# %% [markdown]
 # ## Fitted-object helper for refuters and sensitivity [C3] (spec §7)
 # `fit_e1` returns DoWhy's `(model, estimand, estimate)` for E1. Its EconML counterparts, `econml_route`
 # (E8, E9) and `fit_e9`, are in the EconML block above.
@@ -621,11 +665,52 @@ __all__ += ["fit_e1"]
 
 # %% [markdown]
 # ## Draw-level diagnostics [C7d] (spec §6.10)
+# These are the checks an analyst can run without an answer key. The loop records them on every draw,
+# on the kept rows and the scenario's adjustment set. The three propensity checks use the shared clipped
+# propensity `e_hat` (spec §6.6), the same one the estimators see.
+#
+# **`_max_abs_smd_ipw`** is the largest |SMD| over the adjustment set after Hájek ATE weighting:
+# weights 1/e for treated rows and 1/(1 − e) for control rows, normalized within each arm. The weighted
+# mean difference is divided by the unweighted pooled SD √((var_T + var_C)/2), as in section 3.1.
+
+# %%
+from lightgbm import LGBMRegressor
+from sklearn.metrics import roc_auc_score
+
+
+def _max_abs_smd_ipw(X, T, e_hat):
+    X, treated, e_hat = np.asarray(X, dtype=float), np.asarray(T) == 1, np.asarray(e_hat, dtype=float)
+    mean_t = np.average(X[treated], axis=0, weights=1 / e_hat[treated])
+    mean_c = np.average(X[~treated], axis=0, weights=1 / (1 - e_hat[~treated]))
+    pooled_sd = np.sqrt((X[treated].var(axis=0, ddof=1) + X[~treated].var(axis=0, ddof=1)) / 2)
+    return float(np.max(np.abs(mean_t - mean_c) / pooled_sd))
+
+# %% [markdown]
+# **`_brier_ratio_cv`** fits `LGBMRegressor` on [X, T] out of fold (the draw's splitter, stratified on the
+# outcome), clips its predictions to [1e-6, 1 − 1e-6], and divides its Brier score by the constant
+# model's, ȳ(1 − ȳ). A ratio of 1.0 or more means the covariates and treatment carry no signal.
+
+# %%
+def _brier_ratio_cv(X, T, Y, draw_seed):
+    model = LGBMRegressor(**FROZEN, random_state=draw_seed)
+    y_hat = cross_val_predict(model, np.column_stack([X, T]), Y, cv=make_splitter(draw_seed))
+    y_hat = np.clip(y_hat, 1e-6, 1 - 1e-6)
+    return float(np.mean((Y - y_hat) ** 2) / np.mean((Y - Y.mean()) ** 2))
+
+# %% [markdown]
+# **`draw_diagnostics`** returns the four `results/diagnostics_draws.csv` values for one draw (spec §12.8).
+# `share_ps_outside` is a share between 0 and 1; the flag rules (§6.10) are applied later, in the cross-tab.
 
 # %%
 def draw_diagnostics(data, adj, e_hat, draw_seed):
     """dict(share_ps_outside, max_abs_smd_ipw, ps_auc_cv, brier_ratio_cv) for one draw."""
-    raise NotImplementedError("[C7d]")
+    X = data[list(adj)].to_numpy(dtype=float)
+    T, Y = data["treatment"].to_numpy(), data["gave"].to_numpy(dtype=float)
+    e_hat = np.asarray(e_hat, dtype=float)
+    return dict(share_ps_outside=float(np.mean((e_hat < 0.05) | (e_hat > 0.95))),
+                max_abs_smd_ipw=_max_abs_smd_ipw(X, T, e_hat),
+                ps_auc_cv=float(roc_auc_score(T, e_hat)),
+                brier_ratio_cv=_brier_ratio_cv(X, T, Y, draw_seed))
 
 
 __all__ += ["draw_diagnostics"]
@@ -651,20 +736,75 @@ __all__ += ["metrics_table", "goto"]
 
 # %% [markdown]
 # ## Interaction screen [A2] (spec §4.2) and power [A4] (spec §4.4)
-# Shared with §8: `interaction_screen` returns the step-1 table (term, coef, HC2 p, Holm p) and the
-# joint HC2 F-test p-value; `mde_pp` and `n_per_arm` are the hand power formulas.
+# Shared with §8: `interaction_screen` returns the step-1 table and the joint HC2 F-test p-value;
+# `mde_pp` and `n_per_arm` are the hand power formulas.
+#
+# **`centred_covariates`** builds the §4.2 design: `gave`, `treatment` and each covariate centred at its
+# complete-case mean (Lin 2013), as float64 columns named `<covariate>_c`.
 
 # %%
-def interaction_screen(cc):
-    raise NotImplementedError("[A2]")
+import statsmodels.formula.api as smf
+from statsmodels.stats.multitest import multipletests
+
+
+def centred_covariates(cc, covariates=CORE_COVARIATES):
+    design = cc[["gave", "treatment"]].astype(float).reset_index(drop=True)
+    for c in covariates:
+        x = cc[c].to_numpy(dtype=float)
+        design[f"{c}_c"] = x - x.mean()
+    return design
+
+# %% [markdown]
+# **`interaction_screen`** is step 1 of §4.2: `gave ~ treatment * Xc` with HC2 standard errors. It returns
+# one row per covariate (the interaction coefficient in pp per unit of the covariate, its HC2 p-value and
+# its Holm-adjusted p-value across the interactions) and the p-value of the joint HC2 F-test that every
+# interaction is zero. §8 reuses it; `with_features(cc)` with `FEATURES` gives the log-feature version.
+
+# %%
+def interaction_screen(cc, covariates=CORE_COVARIATES):
+    design = centred_covariates(cc, covariates)
+    terms = [f"treatment:{c}_c" for c in covariates]
+    fit = smf.ols(f"gave ~ treatment * ({' + '.join(f'{c}_c' for c in covariates)})", design).fit(cov_type="HC2")
+    table = pd.DataFrame({"coef_pp": 100 * fit.params[terms].to_numpy(), "p_hc2": fit.pvalues[terms].to_numpy()},
+                         index=pd.Index(list(covariates), name="interaction with treatment"))
+    table["p_holm"] = multipletests(table.p_hc2, method="holm")[1]
+    joint_p = float(fit.f_test(", ".join(f"{t} = 0" for t in terms)).pvalue)
+    return table, joint_p
+
+# %% [markdown]
+# **`_cell_rates`** turns a scalar giving rate into two equal arms and passes a sequence of cell rates
+# through; `mde_pp` and `n_per_arm` use it.
+
+# %%
+def _cell_rates(p):
+    p = np.atleast_1d(np.asarray(p, dtype=float))
+    return np.repeat(p, 2) if p.size == 1 else p
+
+# %% [markdown]
+# **`mde_pp`** is the course's hand formula for the minimum detectable effect [W2]: MDE = (z_{1−α/2} +
+# z_power) × SE, which is (1.96 + 0.84) × SE at the defaults. SE is the standard error of a difference of
+# proportions, sqrt(Σ p(1 − p) / n) over the compared cells. A scalar `p` and `n_per_arm` mean two equal
+# arms; sequences give one rate and one size per cell (four cells for the red/blue interaction, which is a
+# difference of two differences).
+
+# %%
+from scipy.stats import norm
 
 
 def mde_pp(p, n_per_arm, alpha=0.05, power=0.80):
-    raise NotImplementedError("[A4]")
+    p = _cell_rates(p)
+    n = np.broadcast_to(np.asarray(n_per_arm, dtype=float), p.shape)
+    return float(100 * (norm.ppf(1 - alpha / 2) + norm.ppf(power)) * np.sqrt(np.sum(p * (1 - p) / n)))
 
+# %% [markdown]
+# **`n_per_arm`** inverts `mde_pp`: the size of each arm (or cell, all equal) needed to detect `effect_pp`,
+# rounded up.
 
+# %%
 def n_per_arm(p, effect_pp, alpha=0.05, power=0.80):
-    raise NotImplementedError("[A4]")
+    p = _cell_rates(p)
+    z = norm.ppf(1 - alpha / 2) + norm.ppf(power)
+    return int(np.ceil(np.sum(p * (1 - p)) * (100 * z / effect_pp) ** 2))
 
 
-__all__ += ["interaction_screen", "mde_pp", "n_per_arm"]
+__all__ += ["centred_covariates", "interaction_screen", "mde_pp", "n_per_arm"]
