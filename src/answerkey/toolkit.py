@@ -608,6 +608,50 @@ def econml_route(est_id, data, adj, draw_seed):
 __all__ += ["FOREST", "ECONML_CLASSES", "econml_params", "fit_e9", "econml_route"]
 
 # %% [markdown]
+# ## CausalML X and R learners E11 and E12 [C5] (spec §6.5 to §6.7)
+# Both learners get the shared cross-fitted propensity through `p=e_hat` (spec §6.6). Only the first
+# element of `estimate_ate` is used, so their CIs are NaN: CausalML's bounds are ignored (spec §6.7).
+#
+# **`_causalml_inputs`** gives the same numpy arrays as EconML, plus the propensity. When the caller
+# passes no `e_hat`, it computes the shared one, because with `p=None` CausalML would silently fit its
+# own ElasticNet propensity.
+
+# %%
+from causalml.inference.meta import BaseRRegressor, BaseXRegressor
+
+
+def _causalml_inputs(data, adj, draw_seed, e_hat):
+    X, T, Y = _econml_arrays(data, adj)
+    if e_hat is None:
+        e_hat = shared_propensity(X, T, draw_seed)
+    return X, T, Y, np.asarray(e_hat, dtype=float)
+
+# %% [markdown]
+# **E11, CausalML-X-LGBM.** `BaseXRegressor` with the frozen LightGBM as every outcome and CATE model.
+# Unlike E7, it gets the cross-fitted propensity instead of fitting one in-sample (spec §6.5).
+
+# %%
+@register("E11")
+def e11_causalml_x(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y, e_hat = _causalml_inputs(data, adj, draw_seed, e_hat)
+    learner = BaseXRegressor(learner=LGBMRegressor(**FROZEN, random_state=draw_seed))
+    return ci_row(100 * learner.estimate_ate(X, T, Y, p=e_hat)[0].item())
+
+# %% [markdown]
+# **E12, CausalML-R-LGBM.** `BaseRRegressor` cannot take our splitter, so it cross-fits on its own
+# `KFold(5, shuffle=True, random_state=draw_seed)`, a known deviation from the shared folds (spec §6.6).
+# Its constructor rejects `cv_n_jobs`, so single-threading is set after construction (spec §6.12).
+
+# %%
+@register("E12")
+def e12_causalml_r(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y, e_hat = _causalml_inputs(data, adj, draw_seed, e_hat)
+    learner = BaseRRegressor(learner=LGBMRegressor(**FROZEN, random_state=draw_seed), n_fold=5,
+                             random_state=draw_seed)
+    learner.cv_n_jobs = 1
+    return ci_row(100 * learner.estimate_ate(X, T, Y, p=e_hat)[0].item())
+
+# %% [markdown]
 # ## Fitted-object helper for refuters and sensitivity [C3] (spec §7)
 # `fit_e1` returns DoWhy's `(model, estimand, estimate)` for E1. Its EconML counterparts, `econml_route`
 # (E8, E9) and `fit_e9`, are in the EconML block above.
