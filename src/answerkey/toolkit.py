@@ -235,24 +235,58 @@ __all__ += ["SCENARIOS", "ADJUSTMENT_SETS", "targeting_p", "production_child", "
 
 # %% [markdown]
 # ## Nuisance helpers [C2] (spec §6.6)
+# Every ML estimator shares these three pieces.
+#
+# **`make_splitter`** gives the seeded 5-fold splitter used for all cross-fitting, so E8 to E10, the
+# shared propensity and the DoWhy route see identical folds. It is always an object, never an index list.
 
 # %%
+from lightgbm import LGBMClassifier
+from sklearn.base import BaseEstimator, ClassifierMixin, clone
+from sklearn.model_selection import StratifiedKFold, cross_val_predict
+
+
 def make_splitter(draw_seed):
     """StratifiedKFold(5, shuffle=True, random_state=draw_seed). Always an object, never an index list."""
-    raise NotImplementedError("[C2]")
+    return StratifiedKFold(n_splits=5, shuffle=True, random_state=draw_seed)
 
+# %% [markdown]
+# **`ClippedClassifier`** wraps a propensity model and clips its output to [0.01, 0.99] (E7, E9, E10).
+# scikit-learn and EconML can clone it like any estimator.
 
-class ClippedClassifier:
-    """Wraps a classifier; predict_proba clips column 1 to [lo, hi] and sets column 0 = 1 - column 1.
-    [C2] must make it a BaseEstimator + ClassifierMixin so sklearn.base.clone works."""
+# %%
+# ClassifierMixin must come first: with BaseEstimator first, sklearn's is_classifier() returns False.
+class ClippedClassifier(ClassifierMixin, BaseEstimator):
+    """Wraps a classifier; predict_proba clips column 1 to [lo, hi] and sets column 0 = 1 - column 1."""
 
     def __init__(self, base, lo=0.01, hi=0.99):
-        raise NotImplementedError("[C2]")
+        self.base = base
+        self.lo = lo
+        self.hi = hi
 
+    def fit(self, X, y, **fit_params):
+        self.base_ = clone(self.base).fit(X, y, **fit_params)
+        self.classes_ = self.base_.classes_
+        return self
 
+    def predict_proba(self, X):
+        p1 = np.clip(self.base_.predict_proba(X)[:, 1], self.lo, self.hi)
+        return np.column_stack([1 - p1, p1])
+
+    def predict(self, X):
+        return self.classes_[(self.predict_proba(X)[:, 1] > 0.5).astype(int)]
+
+# %% [markdown]
+# **`shared_propensity`** is the clipped cross-fitted LightGBM propensity `e_hat`. E11, E12 and the §6.10
+# diagnostics use it.
+
+# %%
 def shared_propensity(X, T, draw_seed):
     """Clipped cross-fitted LGBM propensity e_hat (spec §6.6), shape (n,)."""
-    raise NotImplementedError("[C2]")
+    model = LGBMClassifier(**FROZEN, random_state=draw_seed)
+    e_hat = cross_val_predict(model, np.asarray(X), np.asarray(T), cv=make_splitter(draw_seed),
+                              method="predict_proba")[:, 1]
+    return np.clip(e_hat, 0.01, 0.99)
 
 
 __all__ += ["make_splitter", "ClippedClassifier", "shared_propensity"]
