@@ -21,7 +21,7 @@ def toy_draw(n=4000, seed=0, signal=1.0):
     t = rng.binomial(1, e)
     gave = rng.binomial(1, 1 / (1 + np.exp(-(-3.5 + signal * (1.5 * x1 + 0.5 * t)))))
     data = pd.DataFrame({"x1": x1, "x2": x2, "treatment": t.astype(np.int8), "gave": gave.astype(np.int8)})
-    return data, ["x1", "x2"], np.clip(e, 0.01, 0.99)
+    return data, ["x2", "x1"], np.clip(e, 0.01, 0.99)  # unsorted on purpose: the column order is pinned
 
 
 def test_returns_the_section_12_8_columns_as_floats():
@@ -41,11 +41,11 @@ def test_share_outside_counts_strictly_outside_0_05_to_0_95(monkeypatch):
 def test_smd_matches_a_hand_computation():
     """Treated x1 = [1, 3] with e = [0.5, 0.25] (weights 2, 4); control x1 = [0, 2] with e = [0.5, 0.75]
     (weights 2, 4). Weighted means 14/6 and 8/6, difference 1; pooled SD √((2 + 2) / 2) = √2."""
-    X = np.array([[1.0, 0.0], [3.0, 0.0], [0.0, 10.0], [2.0, 30.0]])
+    X = np.array([[1.0, 0.0], [3.0, 2.0], [0.0, 0.0], [2.0, 2.0]])
     T = np.array([1, 1, 0, 0])
     e = np.array([0.5, 0.25, 0.5, 0.75])
-    # x2: treated mean 0, control weighted mean (2*10 + 4*30)/6 = 70/3; pooled SD √((0 + 200) / 2) = 10.
-    assert _max_abs_smd_ipw(X, T, e) == pytest.approx(max(1 / np.sqrt(2), (70 / 3) / 10), rel=1e-12)
+    # x2 has weighted mean 8/6 in both arms, so its SMD is 0 and x1 is the binding column.
+    assert _max_abs_smd_ipw(X, T, e) == pytest.approx(1 / np.sqrt(2), rel=1e-12)
 
 
 def test_hajek_weighting_with_the_true_propensity_removes_the_imbalance():
