@@ -177,10 +177,13 @@ def test_a_candidate_must_pass_in_both_a_and_b():
     assert (goto(m)["primary"], goto(m)["co"]) == ("E9", "E1")
 
 
-def test_scenario_c_does_not_enter_the_choice():
+def test_scores_use_only_a_and_b_and_c_does_not_enter_the_choice():
+    """C's RMSEs differ by candidate and would flip the ranking if they entered the score."""
     spec = {**both("E1", 0.50, 0.50), **both("E8", 0.40, 0.40), **both("E9", 0.45, 0.45), **both("E10", 0.9, 0.9)}
-    spec.update({("C", e): (9.9, 5.0, False) for e in CANDIDATES})
+    spec.update({("C", "E1"): (0.1, 0.0, True), ("C", "E8"): (9.9, 0.0, False), ("C", "E9"): (0.1, 0.0, True),
+                 ("C", "E10"): (0.1, 0.0, True)})
     g = goto(toy_metrics(spec))
+    assert g["scores"] == pytest.approx({"E1": 0.50, "E8": 0.40, "E9": 0.45, "E10": 0.90})
     assert (g["primary"], g["co"]) == ("E8", "E9")
 
 
@@ -207,3 +210,159 @@ def test_end_to_end_from_draws():
             parts.append(rows(scen, est, x, se_scale * x.std(ddof=1)))
     g = goto(metrics_table(pd.concat(parts)))
     assert (g["primary"], g["co"]) == ("E9", "E1")
+
+
+EST = np.linspace(-1, 1, 50)
+SD = EST.std(ddof=1)
+
+
+def only_coverage_fails():
+    """Bias 0 and SE ratio 1.2, but the 10 draws farthest from the truth get tiny intervals: coverage 80%."""
+    se = np.full(50, (60 * SD - 0.1) / 40)
+    se[np.argsort(-np.abs(EST))[:10]] = 0.01
+    return EST, se
+
+
+@pytest.mark.parametrize("case", ["seratio", "bias", "coverage"])
+def test_pass_all_fails_when_any_single_criterion_fails(case):
+    est, se = {"seratio": (EST, 2 * SD), "bias": (EST + 0.2, 1.5 * SD), "coverage": only_coverage_fails()}[case]
+    m = metrics_table(rows("A", "E8", est, se), truth_pp=0.0).loc[("A", "E8")]
+    failed = {"bias": not bool(m.pass_bias), "coverage": not bool(m.pass_cov), "seratio": not bool(m.pass_seratio)}
+    assert [k for k, v in failed.items() if v] == [case]
+    assert not bool(m.pass_all)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("k, flag", [(1.5, True), (2.5, False), (-1.5, True)])
+def test_borderline_bias_means_within_two_mc_ses_of_the_band_for_either_sign(sign, k, flag):
+    mcse = SD / np.sqrt(50)
+    m = metrics_table(rows("A", "E2", sign * (TIE_BAND_PP + k * mcse) + EST), truth_pp=0.0).loc[("A", "E2")]
+    assert bool(m.borderline_bias) is flag
+
+
+@pytest.mark.parametrize("n_miss, flag", [(5, True), (1, False), (0, False)])
+def test_borderline_coverage_is_measured_against_90_percent(n_miss, flag):
+    est = np.r_[np.linspace(-0.5, 0.5, 50 - n_miss), np.full(n_miss, 5.0)]
+    m = metrics_table(rows("A", "E8", est, 1 / Z), truth_pp=0.0).loc[("A", "E8")]
+    assert m.coverage_pct == pytest.approx(100 * (50 - n_miss) / 50)
+    assert bool(m.borderline_cov) is flag
+
+
+@pytest.mark.parametrize("ratio, flag", [(0.95, True), (1.25, False), (1.55, True)])
+def test_borderline_se_ratio_checks_both_thresholds(ratio, flag):
+    m = metrics_table(rows("A", "E9", EST, ratio * SD), truth_pp=0.0).loc[("A", "E9")]
+    assert bool(m.borderline_seratio) is flag
+
+
+def test_a_failed_candidate_draw_drops_out_of_every_mc_se():
+    est = EST.copy()
+    est[0] = np.nan
+    m = metrics_table(rows("A", "E8", est, 0.8 * SD), truth_pp=0.0).loc[("A", "E8")]
+    x = est[1:]
+    cov = np.mean(np.abs(x) <= Z * 0.8 * SD)
+    assert m.n_draws == 49 and 0 < cov < 1
+    assert m.coverage_pct == pytest.approx(100 * cov)
+    assert m.mcse_bias_pp == pytest.approx(x.std(ddof=1) / np.sqrt(49))
+    assert m.mcse_cov_pct == pytest.approx(100 * np.sqrt(cov * (1 - cov) / 49))
+    assert m.se_ratio == pytest.approx(0.8 * SD / x.std(ddof=1))
+    assert m.mcse_seratio == pytest.approx(m.se_ratio / np.sqrt(2 * 48))
+
+
+def test_a_blank_ci_leaves_the_estimate_in_but_coverage_uses_the_draws_with_a_ci():
+    d = rows("A", "E8", EST, 0.8 * SD)
+    d.loc[0, ["ci_lo_pp", "ci_hi_pp", "se_pp"]] = np.nan
+    m = metrics_table(d, truth_pp=0.0).loc[("A", "E8")]
+    x = EST[1:]
+    cov = np.mean(np.abs(x) <= Z * 0.8 * SD)
+    assert m.n_draws == 50
+    assert m.coverage_pct == pytest.approx(100 * cov)
+    assert m.mcse_cov_pct == pytest.approx(100 * np.sqrt(cov * (1 - cov) / 49))
+    assert m.se_ratio == pytest.approx(0.8)  # the reported SE over the 49 draws with a CI, the SD over all 50
+    assert m.mcse_seratio == pytest.approx(0.8 / np.sqrt(98))
+
+
+def test_a_blank_se_is_rebuilt_from_its_ci():
+    d = rows("A", "E9", EST, 1.2 * SD)
+    d["se_pp"] = np.nan
+    assert metrics_table(d, truth_pp=0.0).loc[("A", "E9"), "se_ratio"] == pytest.approx(1.2)
+
+
+def test_e10_can_be_the_primary():
+    m = toy_metrics({**both("E1", 0.30, 0.30), **both("E8", 0.90, 0.90), **both("E9", 0.90, 0.90),
+                     **both("E10", 0.35, 0.35)})
+    assert (goto(m)["primary"], goto(m)["co"]) == ("E10", "E1")
+
+
+def test_the_co_go_to_does_not_prefer_e8_to_e10():
+    m = toy_metrics({**both("E1", 0.32, 0.32), **both("E8", 0.30, 0.30), **both("E9", 0.34, 0.34),
+                     **both("E10", 0.90, 0.90)})
+    assert (goto(m)["primary"], goto(m)["co"]) == ("E8", "E1")
+
+
+def test_pct_bias_removed_takes_absolute_values_and_the_naive_mean():
+    """E2 overshoots below the truth, and R0's median (1.4) differs from its mean (2.0)."""
+    naive, e2 = np.array([1.0, 1.4, 3.6]), np.array([0.0, 0.2, 0.4])
+    m = metrics_table(pd.concat([rows("A", "R0", naive), rows("A", "E2", e2)]), truth_pp=0.4)
+    assert m.loc[("A", "E2"), "pct_bias_removed"] == pytest.approx(87.5)
+
+
+def test_cproxy_uses_c_s_naive_mean():
+    draws = pd.concat([rows("C", "R0", np.array([1.0, 3.0])), rows("Cproxy", "E8", np.array([0.0, 1.2]), 0.3)])
+    assert metrics_table(draws, truth_pp=0.4).loc[("Cproxy", "E8"), "pct_bias_removed"] == pytest.approx(87.5)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_bias_of_exactly_the_tie_band_passes(sign):
+    m = metrics_table(rows("A", "E2", np.full(5, sign * TIE_BAND_PP)), truth_pp=0.0).loc[("A", "E2")]
+    assert abs(m.bias_pp) == TIE_BAND_PP and bool(m.pass_bias)
+
+
+@pytest.mark.parametrize("ratio", [0.9, 1.6])
+def test_an_se_ratio_of_exactly_0_9_or_1_6_passes(ratio):
+    est = np.array([-1.0, -1.0, 0.0, 1.0, 1.0])  # SD exactly 1
+    m = metrics_table(rows("A", "E9", est, ratio), truth_pp=0.0).loc[("A", "E9")]
+    assert m.se_ratio == ratio and bool(m.pass_seratio)
+
+
+def test_a_score_exactly_one_tie_band_behind_is_in_the_band():
+    m = toy_metrics({**both("E1", 0.90, 0.90), **both("E8", 0.0, 0.0), **both("E9", TIE_BAND_PP, TIE_BAND_PP),
+                     **both("E10", 0.90, 0.90)})
+    assert (goto(m)["primary"], goto(m)["co"]) == ("E8", "E9")
+
+
+def test_a_candidate_without_any_ci_gets_na_flags_instead_of_a_crash():
+    m = metrics_table(rows("A", "E10", EST, np.nan), truth_pp=0.0).loc[("A", "E10")]
+    assert np.isnan(m.coverage_pct) and np.isnan(m.se_ratio)
+    assert pd.isna(m.pass_cov) and pd.isna(m.pass_seratio) and pd.isna(m.pass_all)
+
+
+def test_an_estimator_with_no_estimates_gets_na_flags():
+    m = metrics_table(rows("A", "E9", np.full(50, np.nan), np.nan), truth_pp=0.0).loc[("A", "E9")]
+    assert m.n_draws == 0 and np.isnan(m.bias_pp)
+    assert pd.isna(m.pass_bias) and pd.isna(m.borderline_bias) and pd.isna(m.pass_all)
+
+
+def test_a_zero_sd_gives_no_se_ratio():
+    m = metrics_table(rows("A", "E8", np.full(10, 0.45), 0.2), truth_pp=0.45).loc[("A", "E8")]
+    assert np.isnan(m.se_ratio) and pd.isna(m.pass_seratio) and pd.isna(m.borderline_seratio)
+
+
+def test_duplicate_rows_and_empty_input_raise():
+    with pytest.raises(ValueError, match="duplicate"):
+        metrics_table(pd.concat([rows("A", "E8", EST, SD), rows("A", "E8", EST[:5], SD)]))
+    with pytest.raises(ValueError, match="no A, B, C or Cproxy rows"):
+        metrics_table(rows("RCT", "E8", [0.45], 0.2))
+
+
+def test_goto_says_which_candidates_it_could_not_score(capsys):
+    spec = {**both("E8", 0.40, 0.40), **both("E9", 0.45, 0.45), **both("E10", 0.90, 0.90)}
+    g = goto(toy_metrics(spec))
+    assert "E1" in capsys.readouterr().out and "E1" not in g["scores"]
+    with pytest.raises(ValueError):
+        goto(toy_metrics({("C", "E8"): (0.4, 0.0, True)}))
+
+
+def test_unstack_keeps_the_scenario_and_estimator_order():
+    draws = pd.concat([rows(s, e, EST, SD) for s in ("B", "A") for e in ("E10", "E2", "R0", "E1")])
+    wide = metrics_table(draws).mean_pp.unstack("scenario")
+    assert list(wide.index) == ["R0", "E1", "E2", "E10"] and list(wide.columns) == ["A", "B"]
