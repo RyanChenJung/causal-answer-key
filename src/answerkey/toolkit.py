@@ -671,14 +671,45 @@ __all__ += ["metrics_table", "goto"]
 
 # %% [markdown]
 # ## Interaction screen [A2] (spec §4.2) and power [A4] (spec §4.4)
-# Shared with §8: `interaction_screen` returns the step-1 table (term, coef, HC2 p, Holm p) and the
-# joint HC2 F-test p-value; `mde_pp` and `n_per_arm` are the hand power formulas.
+# Shared with §8: `interaction_screen` returns the step-1 table and the joint HC2 F-test p-value;
+# `mde_pp` and `n_per_arm` are the hand power formulas.
+#
+# **`centred_covariates`** builds the §4.2 design: `gave`, `treatment` and each covariate centred at its
+# complete-case mean (Lin 2013), as float64 columns named `<covariate>_c`.
 
 # %%
-def interaction_screen(cc):
-    raise NotImplementedError("[A2]")
+import statsmodels.formula.api as smf
+from statsmodels.stats.multitest import multipletests
 
 
+def centred_covariates(cc, covariates=CORE_COVARIATES):
+    design = cc[["gave", "treatment"]].astype(float).reset_index(drop=True)
+    for c in covariates:
+        x = cc[c].to_numpy(dtype=float)
+        design[f"{c}_c"] = x - x.mean()
+    return design
+
+# %% [markdown]
+# **`interaction_screen`** is step 1 of §4.2: `gave ~ treatment * Xc` with HC2 standard errors. It returns
+# one row per covariate (the interaction coefficient in pp per unit of the covariate, its HC2 p-value and
+# its Holm-adjusted p-value across the interactions) and the p-value of the joint HC2 F-test that every
+# interaction is zero. §8 reuses it; `with_features(cc)` with `FEATURES` gives the log-feature version.
+
+# %%
+def interaction_screen(cc, covariates=CORE_COVARIATES):
+    design = centred_covariates(cc, covariates)
+    terms = [f"treatment:{c}_c" for c in covariates]
+    fit = smf.ols(f"gave ~ treatment * ({' + '.join(f'{c}_c' for c in covariates)})", design).fit(cov_type="HC2")
+    table = pd.DataFrame({"coef_pp": 100 * fit.params[terms].to_numpy(), "p_hc2": fit.pvalues[terms].to_numpy()},
+                         index=pd.Index(list(covariates), name="interaction with treatment"))
+    table["p_holm"] = multipletests(table.p_hc2, method="holm")[1]
+    joint_p = float(fit.f_test(", ".join(f"{t} = 0" for t in terms)).pvalue)
+    return table, joint_p
+
+# %% [markdown]
+# **`mde_pp`** and **`n_per_arm`** are filled by [A4].
+
+# %%
 def mde_pp(p, n_per_arm, alpha=0.05, power=0.80):
     raise NotImplementedError("[A4]")
 
@@ -687,4 +718,4 @@ def n_per_arm(p, effect_pp, alpha=0.05, power=0.80):
     raise NotImplementedError("[A4]")
 
 
-__all__ += ["interaction_screen", "mde_pp", "n_per_arm"]
+__all__ += ["centred_covariates", "interaction_screen", "mde_pp", "n_per_arm"]
