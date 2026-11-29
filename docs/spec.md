@@ -541,7 +541,7 @@ Owner: workstream A.
   - the factorial partworths and 2-way interactions;
   - the census mismatch, why no IV/SEM/BN, and the tuning policy.
 - The closing slide carries references and one AI-disclosure line.
-- The deck is a PowerPoint file co-edited on UChicago OneDrive. Each slide footer carries its course-week tag.
+- The deck is a PowerPoint file in the team's Google shared drive. Everyone edits it in the browser, never by downloading and re-uploading it, so no one's edits are overwritten. Each slide footer carries its course-week tag.
 - Speakers need not be the analysts. Names are fixed at the 12-01 checkpoint, and every speaker learns the adjacent block.
 - **Timekeeper.** Speaker 1 keeps time after their block and signals at 4:30, at 7:30 (handoff due) and at 9:00 (30 seconds left).
 
@@ -872,6 +872,7 @@ Slide wording: *"Go-to rule pre-registered 2026-11-25 (tag `spec-v1`), written a
 | Date | Change | Reason | Approved by |
 |---|---|---|---|
 | 2026-11-29 | §12.2, §12.5: the 50-draw loop's code lives in the shared toolkit (section 1) instead of section 5, which runs it. | The tests must import the loop to check resume, the run modes and the export recheck in CI. The submitted notebook still shows the code in full. No number changes. Raised in the review of PR #70 (C7). | *pending: two approvals on this PR* |
+| 2026-11-29 | §11: the deck lives in the team's Google shared drive instead of UChicago OneDrive, and is edited only in the browser. | The deck (#17) was set up there and is already shared with all four members. Browser-only editing keeps one copy, so no edits are lost. No number changes. | *pending: two approvals on this PR* |
 
 ---
 
