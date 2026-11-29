@@ -14,7 +14,7 @@
 
 - `load_data()` in `src/answerkey/toolkit.py` checks the SHA-256 every time it reads the file.
 - `scripts/validate_karlan_list.py` reproduces the paper's Table 1 donor-history and state variables and every cell of Table 2A: `uv run python scripts/validate_karlan_list.py data/karlan_list_2007.dta`.
-- A provenance ticket compares this mirror with the official Dataverse file.
+- Provenance (checked 2026-11-28, #6): the file is byte-identical to the official Dataverse file `AER merged.dta` (file id 2507132, dataset version 4.2), downloaded in its original Stata format. Size and SHA-256 match, and its MD5 equals the checksum Dataverse publishes, `b593034c5509bf14601ea3d8446a4850`. The download is not committed.
 - Variables, known issues and the row rule are in `docs/spec.md` §3.
 
 No other data are committed; `.gitignore` ignores everything else in this folder.

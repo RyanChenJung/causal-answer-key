@@ -9,10 +9,15 @@
 # %%
 import hashlib
 import os
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+# DoWhy, EconML and CausalML import tqdm.auto, which warns inside Jupyter when ipywidgets is missing.
+# Silence that one message so the HTML stays free of warnings (spec §12.4).
+warnings.filterwarnings("ignore", message="IProgress not found")
 
 __all__ = [
     "DATA_FILE", "DATA_SHA256", "CORE_COVARIATES", "FEATURES", "SEED", "FROZEN",
@@ -195,10 +200,9 @@ __all__ += ["FIGURE_NAMES", "FIGSIZE", "set_plot_style", "save_figure"]
 
 # %% [markdown]
 # ## OSRCT sampler [C1] (spec §6.1 to §6.4)
-# `z()` standardizes on the complete cases with the sample SD (`ddof=1`), as in the pilot.
-# `targeting_p` gives the true p per scenario. `osrct_keep` turns one child seed into a kept mask
-# and a draw seed. `load_draw` returns the kept rows for a production draw from `osrct_draws.npz`
-# (`'Cproxy'` uses C's mask and draw seed).
+# Each scenario hides the randomization in its own way. A targeting score gives every person a true
+# p(X); a treated person is kept with probability p/2 and a control person with 1 − p, so the kept
+# sample looks targeted while its true ATE stays the experiment's. `'Cproxy'` reuses C's draws.
 
 # %%
 SCENARIOS = ("A", "B", "C")
@@ -209,50 +213,177 @@ ADJUSTMENT_SETS = {
     "Cproxy": [f for f in FEATURES if f != "mrm2"],
     "RCT": FEATURES,
 }
+N_CC = 48_899  # complete cases (spec §3)
+N_DRAWS = 50  # production draws per scenario (spec §6.4)
+
+# %% [markdown]
+# **`targeting_score`** is the §6.3 score of each scenario. `z()` standardizes on the 48,899 complete
+# cases with the sample SD (`ddof=1`), as in the pilot. Columns are cast to float64 first: the file
+# stores `hpa` as float32 and `freq` as int16, and float32 `log1p` can differ between machines.
+
+# %%
+def _z(s):
+    s = np.asarray(s, dtype=float)
+    return (s - s.mean()) / s.std(ddof=1)
 
 
+def targeting_score(cc, scenario):
+    """The §6.3 targeting score for 'A', 'B' or 'C'; z() standardizes on the complete cases."""
+    if len(cc) != N_CC:
+        raise ValueError(f"targeting scores are defined on the {N_CC:,} complete cases, got {len(cc):,} rows")
+    hpa, freq, years, mrm2, dormant = (cc[c].to_numpy(dtype=float) for c in ("hpa", "freq", "years", "mrm2", "dormant"))
+    if scenario == "A":
+        return _z(np.log1p(freq)) - _z(mrm2) + _z(np.log1p(hpa))
+    if scenario == "B":
+        return _z(1.5 * ((mrm2 <= 6) & (freq >= 5)) - 1.0 * (dormant == 1) + 0.8 * ((hpa > 50) & (years > 5)))
+    if scenario == "C":
+        return -1.5 * _z(np.log1p(mrm2))
+    raise ValueError(f"unknown scenario {scenario!r}")
+
+# %% [markdown]
+# **`targeting_p`** turns the score into the true targeting probability p(X) = logistic(γ · score), with γ = 1.
+
+# %%
 def targeting_p(cc, scenario):
-    """True targeting probability p(X) for scenario 'A', 'B' or 'C' (array of len(cc))."""
-    raise NotImplementedError("[C1]")
+    """True targeting probability p(X) for 'A', 'B' or 'C' (array of len(cc))."""
+    return 1 / (1 + np.exp(-targeting_score(cc, scenario)))
 
+# %% [markdown]
+# **`production_child`** maps a production draw to its child seed in `SeedSequence(20261208).spawn(160)`.
+# Children 150 to 159 are for smoke tests and nuisance-quality checks (spec §6.4).
 
+# %%
 def production_child(scenario, d):
     """Index into SeedSequence(SEED).spawn(160) for production draw d of 'A', 'B' or 'C'."""
     return {"A": 0, "B": 1, "C": 2}[scenario] * 50 + d
 
+# %% [markdown]
+# **`osrct_keep`** draws one sample from one child seed: `u` is uniform, a treated person is kept if
+# u < p/2 and a control person if u < 1 − p. It also returns the draw seed, which every learner uses as
+# its `random_state` and as the fold seed.
 
+# %%
 def osrct_keep(p, treatment, child_index):
     """(keep mask, draw_seed) for one child seed, per spec §6.4."""
-    raise NotImplementedError("[C1]")
+    p, treated = np.asarray(p, dtype=float), np.asarray(treatment) == 1
+    if len(p) != N_CC or len(treated) != N_CC:
+        raise ValueError(f"p and treatment must have the {N_CC:,} complete-case rows in file order")
+    child = np.random.SeedSequence(SEED).spawn(160)[child_index]
+    u = np.random.default_rng(child).random(N_CC)
+    keep = np.where(treated, u < p / 2, u < 1 - p)
+    draw_seed = int(child.generate_state(1)[0] % 2**31)
+    return keep, draw_seed
+
+# %% [markdown]
+# **`build_osrct_draws`** computes the true p and the kept masks of all 150 production draws, in the
+# §12.8 layout of `results/osrct_draws.npz`.
+
+# %%
+OSRCT_DRAWS = "osrct_draws.npz"
+
+
+def build_osrct_draws(df):
+    """The §12.8 arrays: p_A/B/C (48,899,), keep_A/B/C (50, 48,899) and draw_seed (3, 50)."""
+    cc = complete_cases(df)
+    arrays = {"draw_seed": np.zeros((len(SCENARIOS), N_DRAWS), dtype=np.uint32)}
+    for i, s in enumerate(SCENARIOS):
+        p = targeting_p(cc, s)
+        arrays[f"p_{s}"] = p
+        arrays[f"keep_{s}"] = np.zeros((N_DRAWS, N_CC), dtype=bool)
+        for d in range(N_DRAWS):
+            arrays[f"keep_{s}"][d], arrays["draw_seed"][i, d] = osrct_keep(p, cc.treatment, production_child(s, d))
+    return arrays
+
+# %% [markdown]
+# **`write_osrct_draws`** saves those arrays. Like every §12.8 file it goes under `results/dev/` in dev
+# mode; the committed `results/osrct_draws.npz` was written once with `RUN_MODE=full` and is never rewritten.
+
+# %%
+def write_osrct_draws(df):
+    """Write osrct_draws.npz under results/ (results/dev/ in dev mode)."""
+    path = results_path(OSRCT_DRAWS)
+    np.savez_compressed(path, **build_osrct_draws(df))
+    return path
+
+# %% [markdown]
+# **`load_draw`** returns one production draw from the committed cache, in every run mode: the kept
+# rows with their features, the kept rows' true p and the draw seed.
+
+# %%
+_draw_cache = {}
 
 
 def load_draw(df, scenario, d):
     """(kept rows of with_features(complete_cases(df)), true p of the kept rows, draw_seed)."""
-    raise NotImplementedError("[C1]")
+    if not 0 <= d < N_DRAWS:
+        raise ValueError(f"production draw d must be in 0..{N_DRAWS - 1}, got {d}")
+    s = "C" if scenario == "Cproxy" else scenario
+    if not _draw_cache:
+        with np.load(results_path(OSRCT_DRAWS, dev=False)) as f:
+            _draw_cache.update({k: f[k] for k in f.files})
+    keep = _draw_cache[f"keep_{s}"][d]
+    rows = with_features(complete_cases(df))[keep].reset_index(drop=True)
+    return rows, _draw_cache[f"p_{s}"][keep], int(_draw_cache["draw_seed"][SCENARIOS.index(s), d])
 
 
-__all__ += ["SCENARIOS", "ADJUSTMENT_SETS", "targeting_p", "production_child", "osrct_keep", "load_draw"]
+__all__ += ["SCENARIOS", "ADJUSTMENT_SETS", "N_CC", "N_DRAWS", "targeting_score", "targeting_p",
+            "production_child", "osrct_keep", "OSRCT_DRAWS", "build_osrct_draws", "write_osrct_draws",
+            "load_draw"]
 
 # %% [markdown]
 # ## Nuisance helpers [C2] (spec §6.6)
+# Every ML estimator shares these three pieces.
+#
+# **`make_splitter`** gives the seeded 5-fold splitter used for all cross-fitting, so E8 to E10, the
+# shared propensity and the DoWhy route see identical folds. It is always an object, never an index list.
 
 # %%
+from lightgbm import LGBMClassifier
+from sklearn.base import BaseEstimator, ClassifierMixin, clone
+from sklearn.model_selection import StratifiedKFold, cross_val_predict
+
+
 def make_splitter(draw_seed):
     """StratifiedKFold(5, shuffle=True, random_state=draw_seed). Always an object, never an index list."""
-    raise NotImplementedError("[C2]")
+    return StratifiedKFold(n_splits=5, shuffle=True, random_state=draw_seed)
 
+# %% [markdown]
+# **`ClippedClassifier`** wraps a propensity model and clips its output to [0.01, 0.99] (E7, E9, E10).
+# scikit-learn and EconML can clone it like any estimator.
 
-class ClippedClassifier:
-    """Wraps a classifier; predict_proba clips column 1 to [lo, hi] and sets column 0 = 1 - column 1.
-    [C2] must make it a BaseEstimator + ClassifierMixin so sklearn.base.clone works."""
+# %%
+# ClassifierMixin must come first: with BaseEstimator first, sklearn's is_classifier() returns False.
+class ClippedClassifier(ClassifierMixin, BaseEstimator):
+    """Wraps a classifier; predict_proba clips column 1 to [lo, hi] and sets column 0 = 1 - column 1."""
 
     def __init__(self, base, lo=0.01, hi=0.99):
-        raise NotImplementedError("[C2]")
+        self.base = base
+        self.lo = lo
+        self.hi = hi
 
+    def fit(self, X, y, **fit_params):
+        self.base_ = clone(self.base).fit(X, y, **fit_params)
+        self.classes_ = self.base_.classes_
+        return self
 
+    def predict_proba(self, X):
+        p1 = np.clip(self.base_.predict_proba(X)[:, 1], self.lo, self.hi)
+        return np.column_stack([1 - p1, p1])
+
+    def predict(self, X):
+        return self.classes_[(self.predict_proba(X)[:, 1] > 0.5).astype(int)]
+
+# %% [markdown]
+# **`shared_propensity`** is the clipped cross-fitted LightGBM propensity `e_hat`. E11, E12 and the §6.10
+# diagnostics use it.
+
+# %%
 def shared_propensity(X, T, draw_seed):
     """Clipped cross-fitted LGBM propensity e_hat (spec §6.6), shape (n,)."""
-    raise NotImplementedError("[C2]")
+    model = LGBMClassifier(**FROZEN, random_state=draw_seed)
+    e_hat = cross_val_predict(model, np.asarray(X), np.asarray(T), cv=make_splitter(draw_seed),
+                              method="predict_proba")[:, 1]
+    return np.clip(e_hat, 0.01, 0.99)
 
 
 __all__ += ["make_splitter", "ClippedClassifier", "shared_propensity"]
@@ -294,32 +425,227 @@ def ci_row(estimate_pp, ci_lo_pp=np.nan, ci_hi_pp=np.nan):
 __all__ += ["ESTIMATOR_IDS", "CANDIDATES", "CPROXY_ESTIMATORS", "ESTIMATORS", "register", "ci_row"]
 
 # %% [markdown]
-# ## Fitted-object helpers for refuters and sensitivity [C3, C4b] (spec §7)
-# `fit_e1` returns DoWhy's `(model, estimand, estimate)` for E1; `econml_route` does the same for E8 or
-# E9 through DoWhy's EconML route; `fit_e9` returns the fitted `LinearDML`.
+# ## EconML candidates E8 to E10 [C4b] (spec §6.5 to §6.7)
+# The three EconML candidates fit their own nuisance models inside EconML, on the shared folds. They
+# get X = the scenario's adjustment set, so the number they report is the ATE (spec §6.7).
+#
+# **`econml_params`** builds each candidate's constructor arguments from `FROZEN` and the shared
+# splitter (spec §6.6). The direct calls and the DoWhy route both use it, so the two cannot drift
+# apart. `FOREST` holds the pre-registered causal-forest settings, which §8 reuses.
+
+# %%
+from econml.dml import CausalForestDML, LinearDML
+from econml.dr import LinearDRLearner
+from lightgbm import LGBMRegressor
+
+FOREST = dict(n_estimators=500, min_samples_leaf=50, max_samples=0.45, honest=True, n_jobs=1)
+ECONML_CLASSES = {"E8": LinearDRLearner, "E9": LinearDML, "E10": CausalForestDML}
+
+
+def econml_params(est_id, draw_seed):
+    """Constructor arguments for E8, E9 or E10, as fresh objects: FROZEN LightGBM nuisances seeded with
+    draw_seed, and cv = make_splitter(draw_seed)."""
+    outcome = LGBMRegressor(**FROZEN, random_state=draw_seed)
+    propensity = LGBMClassifier(**FROZEN, random_state=draw_seed)
+    shared = dict(cv=make_splitter(draw_seed), mc_iters=1, random_state=draw_seed)
+    if est_id == "E8":
+        return dict(model_propensity=propensity, model_regression=outcome, min_propensity=0.01, **shared)
+    dml = dict(model_y=outcome, model_t=ClippedClassifier(propensity, lo=0.01, hi=0.99),
+               discrete_treatment=True, **shared)
+    if est_id == "E9":
+        return dml
+    if est_id == "E10":
+        return dict(dml, **FOREST)
+    raise ValueError(f"econml_params covers E8, E9 and E10, got {est_id!r}")
+
+# %% [markdown]
+# **`_econml_arrays`** turns a draw into the numpy arrays EconML gets (spec §6.2): X is the adjustment
+# set, T and Y are the 0/1 treatment and outcome.
+
+# %%
+def _econml_arrays(data, adj):
+    return (data[list(adj)].to_numpy(dtype=float), data["treatment"].to_numpy(),
+            data["gave"].to_numpy(dtype=float))
+
+# %% [markdown]
+# **E8, EconML-DR-LGBM-L.** `LinearDRLearner` with an unclipped LightGBM propensity, which EconML clips
+# at `min_propensity=0.01`. The ATE is the mean CATE over the kept rows, with the CI from `ate_interval`.
+
+# %%
+@register("E8")
+def e8_linear_dr(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y = _econml_arrays(data, adj)
+    est = LinearDRLearner(**econml_params("E8", draw_seed)).fit(Y, T, X=X)
+    lo, hi = est.ate_interval(X, T0=0, T1=1, alpha=0.05)
+    return ci_row(100 * est.ate(X, T0=0, T1=1), 100 * lo, 100 * hi)
+
+# %% [markdown]
+# **`fit_e9`** returns the fitted E9 `LinearDML`. E9 below reads its ATE, and §7 reads its robustness value.
+
+# %%
+def fit_e9(data, adj, draw_seed):
+    X, T, Y = _econml_arrays(data, adj)
+    return LinearDML(**econml_params("E9", draw_seed)).fit(Y, T, X=X)
+
+# %% [markdown]
+# **E9, EconML-R-LGBM-L (LinearDML).** The ATE is the mean CATE over the kept rows, with the CI from
+# `ate_interval`.
+
+# %%
+@register("E9")
+def e9_linear_dml(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X = _econml_arrays(data, adj)[0]
+    est = fit_e9(data, adj, draw_seed)
+    lo, hi = est.ate_interval(X, alpha=0.05)
+    return ci_row(100 * est.ate(X), 100 * lo, 100 * hi)
+
+# %% [markdown]
+# **E10, EconML-CF-LGBM (CausalForestDML).** The estimate and CI come only from `ate__inference()`
+# (spec §6.7). Its point estimate is the forest's doubly robust ATE (`drate=True`, the default), which is
+# a different number from the mean of the forest's CATEs.
+
+# %%
+@register("E10")
+def e10_causal_forest(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y = _econml_arrays(data, adj)
+    inference = CausalForestDML(**econml_params("E10", draw_seed)).fit(Y, T, X=X).ate__inference()
+    lo, hi = inference.conf_int(alpha=0.05)
+    return ci_row(100 * inference.point_estimate.item(), 100 * lo.item(), 100 * hi.item())
+
+# %% [markdown]
+# **`econml_route`** fits E8 or E9 through DoWhy's EconML route (spec §6.5), with the same constructor
+# arguments, and checks that it reproduces the direct fit's ATE to 1e-9. It returns DoWhy's
+# `(model, estimand, estimate)` for the refuters (§7). Read only `estimate.value`, which is on the 0-1
+# outcome scale (multiply by 100 for pp): the route's `get_confidence_intervals()` is per unit, and CIs
+# come from the direct calls.
+
+# %%
+from dowhy import CausalModel
+
+ROUTE_METHODS = {"E8": "backdoor.econml.dr.LinearDRLearner", "E9": "backdoor.econml.dml.LinearDML"}
+
+
+def econml_route(est_id, data, adj, draw_seed):
+    if est_id not in ROUTE_METHODS:
+        raise ValueError(f"the DoWhy route covers E8 and E9, got {est_id!r}")
+    X, T, Y = _econml_arrays(data, adj)
+    direct = ECONML_CLASSES[est_id](**econml_params(est_id, draw_seed)).fit(Y, T, X=X).ate(X)
+    model = CausalModel(data=data[["treatment", "gave", *adj]], treatment="treatment", outcome="gave",
+                        common_causes=list(adj))
+    estimand = model.identify_effect(proceed_when_unidentifiable=True)
+    estimate = model.estimate_effect(
+        estimand, method_name=ROUTE_METHODS[est_id], target_units="ate", effect_modifiers=list(adj),
+        method_params={"init_params": econml_params(est_id, draw_seed), "fit_params": {}})
+    assert abs(estimate.value - direct) < 1e-9, f"{est_id}: DoWhy route {estimate.value!r}, direct {direct!r}"
+    return model, estimand, estimate
+
+
+__all__ += ["FOREST", "ECONML_CLASSES", "econml_params", "fit_e9", "econml_route"]
+
+# %% [markdown]
+# ## CausalML X and R learners E11 and E12 [C5] (spec §6.5 to §6.7)
+# Both learners get the shared cross-fitted propensity through `p=e_hat` (spec §6.6). Only the first
+# element of `estimate_ate` is used, so their CIs are NaN: CausalML's bounds are ignored (spec §6.7).
+#
+# **`_causalml_inputs`** gives the same numpy arrays as EconML, plus the propensity. When the caller
+# passes no `e_hat`, it computes the shared one, because with `p=None` CausalML would silently fit its
+# own ElasticNet propensity.
+
+# %%
+from causalml.inference.meta import BaseRRegressor, BaseXRegressor
+
+
+def _causalml_inputs(data, adj, draw_seed, e_hat):
+    X, T, Y = _econml_arrays(data, adj)
+    if e_hat is None:
+        e_hat = shared_propensity(X, T, draw_seed)
+    return X, T, Y, np.asarray(e_hat, dtype=float)
+
+# %% [markdown]
+# **E11, CausalML-X-LGBM.** `BaseXRegressor` with the frozen LightGBM as every outcome and CATE model.
+# Unlike E7, it gets the cross-fitted propensity instead of fitting one in-sample (spec §6.5).
+
+# %%
+@register("E11")
+def e11_causalml_x(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y, e_hat = _causalml_inputs(data, adj, draw_seed, e_hat)
+    learner = BaseXRegressor(learner=LGBMRegressor(**FROZEN, random_state=draw_seed))
+    return ci_row(100 * learner.estimate_ate(X, T, Y, p=e_hat)[0].item())
+
+# %% [markdown]
+# **E12, CausalML-R-LGBM.** `BaseRRegressor` cannot take our splitter, so it cross-fits on its own
+# `KFold(5, shuffle=True, random_state=draw_seed)`, a known deviation from the shared folds (spec §6.6).
+# Its constructor rejects `cv_n_jobs`, so single-threading is set after construction (spec §6.12).
+
+# %%
+@register("E12")
+def e12_causalml_r(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y, e_hat = _causalml_inputs(data, adj, draw_seed, e_hat)
+    learner = BaseRRegressor(learner=LGBMRegressor(**FROZEN, random_state=draw_seed), n_fold=5,
+                             random_state=draw_seed)
+    learner.cv_n_jobs = 1
+    return ci_row(100 * learner.estimate_ate(X, T, Y, p=e_hat)[0].item())
+
+# %% [markdown]
+# ## Fitted-object helper for refuters and sensitivity [C3] (spec §7)
+# `fit_e1` returns DoWhy's `(model, estimand, estimate)` for E1. Its EconML counterparts, `econml_route`
+# (E8, E9) and `fit_e9`, are in the EconML block above.
 
 # %%
 def fit_e1(data, adj):
     raise NotImplementedError("[C3]")
 
 
-def econml_route(est_id, data, adj, draw_seed):
-    raise NotImplementedError("[C4b]")
-
-
-def fit_e9(data, adj, draw_seed):
-    raise NotImplementedError("[C4b]")
-
-
-__all__ += ["fit_e1", "econml_route", "fit_e9"]
+__all__ += ["fit_e1"]
 
 # %% [markdown]
 # ## Draw-level diagnostics [C7d] (spec §6.10)
+# These are the checks an analyst can run without an answer key. The loop records them on every draw,
+# on the kept rows and the scenario's adjustment set. The three propensity checks use the shared clipped
+# propensity `e_hat` (spec §6.6), the same one the estimators see.
+#
+# **`_max_abs_smd_ipw`** is the largest |SMD| over the adjustment set after Hájek ATE weighting:
+# weights 1/e for treated rows and 1/(1 − e) for control rows, normalized within each arm. The weighted
+# mean difference is divided by the unweighted pooled SD √((var_T + var_C)/2), as in section 3.1.
+
+# %%
+from lightgbm import LGBMRegressor
+from sklearn.metrics import roc_auc_score
+
+
+def _max_abs_smd_ipw(X, T, e_hat):
+    X, treated, e_hat = np.asarray(X, dtype=float), np.asarray(T) == 1, np.asarray(e_hat, dtype=float)
+    mean_t = np.average(X[treated], axis=0, weights=1 / e_hat[treated])
+    mean_c = np.average(X[~treated], axis=0, weights=1 / (1 - e_hat[~treated]))
+    pooled_sd = np.sqrt((X[treated].var(axis=0, ddof=1) + X[~treated].var(axis=0, ddof=1)) / 2)
+    return float(np.max(np.abs(mean_t - mean_c) / pooled_sd))
+
+# %% [markdown]
+# **`_brier_ratio_cv`** fits `LGBMRegressor` on [X, T] out of fold (the draw's splitter, stratified on the
+# outcome), clips its predictions to [1e-6, 1 − 1e-6], and divides its Brier score by the constant
+# model's, ȳ(1 − ȳ). A ratio of 1.0 or more means the covariates and treatment carry no signal.
+
+# %%
+def _brier_ratio_cv(X, T, Y, draw_seed):
+    model = LGBMRegressor(**FROZEN, random_state=draw_seed)
+    y_hat = cross_val_predict(model, np.column_stack([X, T]), Y, cv=make_splitter(draw_seed))
+    y_hat = np.clip(y_hat, 1e-6, 1 - 1e-6)
+    return float(np.mean((Y - y_hat) ** 2) / np.mean((Y - Y.mean()) ** 2))
+
+# %% [markdown]
+# **`draw_diagnostics`** returns the four `results/diagnostics_draws.csv` values for one draw (spec §12.8).
+# `share_ps_outside` is a share between 0 and 1; the flag rules (§6.10) are applied later, in the cross-tab.
 
 # %%
 def draw_diagnostics(data, adj, e_hat, draw_seed):
     """dict(share_ps_outside, max_abs_smd_ipw, ps_auc_cv, brier_ratio_cv) for one draw."""
-    raise NotImplementedError("[C7d]")
+    X = data[list(adj)].to_numpy(dtype=float)
+    T, Y = data["treatment"].to_numpy(), data["gave"].to_numpy(dtype=float)
+    e_hat = np.asarray(e_hat, dtype=float)
+    return dict(share_ps_outside=float(np.mean((e_hat < 0.05) | (e_hat > 0.95))),
+                max_abs_smd_ipw=_max_abs_smd_ipw(X, T, e_hat),
+                ps_auc_cv=float(roc_auc_score(T, e_hat)),
+                brier_ratio_cv=_brier_ratio_cv(X, T, Y, draw_seed))
 
 
 __all__ += ["draw_diagnostics"]
