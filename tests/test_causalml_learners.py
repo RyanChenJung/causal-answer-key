@@ -7,6 +7,7 @@ from causalml.inference.meta import BaseRRegressor, BaseXRegressor
 from lightgbm import LGBMRegressor
 from sklearn.model_selection import KFold
 
+from answerkey import toolkit
 from answerkey.toolkit import (ADJUSTMENT_SETS, CANDIDATES, CPROXY_ESTIMATORS, ESTIMATORS, load_data, load_draw,
                                shared_propensity)
 
@@ -58,7 +59,8 @@ def test_the_shared_propensity_is_what_reaches_causalml(draw, monkeypatch):
     monkeypatch.setattr(causalml_base.BaseLearner, "_set_propensity_models", no_fallback)
     for est_id in ("E11", "E12"):
         given = ESTIMATORS[est_id](data, adj, seed, e_hat=e_hat)["estimate_pp"]
-        assert ESTIMATORS[est_id](data, adj, seed)["estimate_pp"] == given, est_id
+        decoy = np.full(len(data), 0.5)  # p_true must never stand in for the missing e_hat
+        assert ESTIMATORS[est_id](data, adj, seed, p_true=decoy)["estimate_pp"] == given, est_id
         shifted = ESTIMATORS[est_id](data, adj, seed, e_hat=np.clip(e_hat + 0.01, 0.01, 0.99))["estimate_pp"]
         assert shifted != given, est_id
 
@@ -79,3 +81,15 @@ def test_e12_cross_fits_single_threaded_on_its_own_seeded_kfold(draw, monkeypatc
     cv = calls[0]["cv"]
     assert type(cv) is KFold and (cv.n_splits, cv.shuffle, cv.random_state) == (5, True, seed)
     assert calls[0]["n_jobs"] == 1
+
+
+def test_every_lightgbm_gets_the_frozen_settings_and_the_draw_seed(draw, monkeypatch):
+    """Pins n_jobs=1 (spec §6.12) and random_state, which do not change these estimates and so are
+    invisible to the literal-transcription test."""
+    data, adj, seed, *_, e_hat = draw
+    for est_id in ("E11", "E12"):
+        made = []
+        monkeypatch.setattr(toolkit, "LGBMRegressor", lambda **kw: made.append(kw) or LGBMRegressor(**kw))
+        ESTIMATORS[est_id](data, adj, seed, e_hat=e_hat)
+        assert made, est_id
+        assert all(LGBMRegressor(**kw).get_params() == spec_lgbm(seed).get_params() for kw in made), est_id
