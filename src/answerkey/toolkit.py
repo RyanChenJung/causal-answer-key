@@ -425,6 +425,71 @@ def ci_row(estimate_pp, ci_lo_pp=np.nan, ci_hi_pp=np.nan):
 __all__ += ["ESTIMATOR_IDS", "CANDIDATES", "CPROXY_ESTIMATORS", "ESTIMATORS", "register", "ci_row"]
 
 # %% [markdown]
+# ## EconML meta-learners E5, E5d, E6 and E7 [C4a] (spec §6.5 to §6.7)
+# The S, T and X learners are exploration rows: they report no CI. Every outcome-type model is the
+# frozen `LGBMRegressor`, also on the 0/1 outcome, because these learners call `.predict()` and a
+# classifier would return 0/1 labels (spec §6.6). Each gets numpy arrays with X = the scenario's
+# adjustment set (through `_econml_arrays`, defined in the E8 to E10 block below), and the ATE is
+# `.ate(X)`, the mean of the CATEs over the kept rows.
+#
+# **`_frozen_regressor`** is a fresh frozen LightGBM regressor seeded with the draw seed.
+
+# %%
+from econml.metalearners import SLearner, TLearner, XLearner
+from lightgbm import LGBMRegressor
+
+
+def _frozen_regressor(draw_seed):
+    return LGBMRegressor(**FROZEN, random_state=draw_seed)
+
+# %% [markdown]
+# **E5, EconML-S-LGBM.** One model of the outcome on [X, T]. Tree models can split on T rarely, which
+# shrinks the effect towards zero; E5d below checks that this is not a settings artefact.
+
+# %%
+@register("E5")
+def e5_s_learner(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y = _econml_arrays(data, adj)
+    est = SLearner(overall_model=_frozen_regressor(draw_seed)).fit(Y, T, X=X)
+    return ci_row(100 * est.ate(X))
+
+# %% [markdown]
+# **E5d, EconML-S-LGBM (defaults).** The same S-learner with LightGBM's default settings, single-threaded
+# and seeded. It is a sensitivity row and is not graded (spec §6.5, §6.6).
+
+# %%
+@register("E5d")
+def e5d_s_learner_defaults(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y = _econml_arrays(data, adj)
+    est = SLearner(overall_model=LGBMRegressor(n_jobs=1, verbose=-1, random_state=draw_seed)).fit(Y, T, X=X)
+    return ci_row(100 * est.ate(X))
+
+# %% [markdown]
+# **E6, EconML-T-LGBM.** One outcome model per arm; the CATE is the difference of their predictions.
+
+# %%
+@register("E6")
+def e6_t_learner(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y = _econml_arrays(data, adj)
+    est = TLearner(models=_frozen_regressor(draw_seed)).fit(Y, T, X=X)
+    return ci_row(100 * est.ate(X))
+
+# %% [markdown]
+# **E7, EconML-X-LGBM.** The X-learner weights its two imputed-effect models by a propensity. EconML has
+# no way to pass the shared cross-fitted `e_hat`, so it fits its own in-sample, here the clipped frozen
+# LightGBM classifier (spec §6.6). That is the one difference from CausalML's E11.
+
+# %%
+@register("E7")
+def e7_x_learner(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    X, T, Y = _econml_arrays(data, adj)
+    propensity = ClippedClassifier(LGBMClassifier(**FROZEN, random_state=draw_seed), lo=0.01, hi=0.99)
+    est = XLearner(models=_frozen_regressor(draw_seed), cate_models=_frozen_regressor(draw_seed),
+                   propensity_model=propensity).fit(Y, T, X=X)
+    return ci_row(100 * est.ate(X))
+
+
+# %% [markdown]
 # ## EconML candidates E8 to E10 [C4b] (spec §6.5 to §6.7)
 # The three EconML candidates fit their own nuisance models inside EconML, on the shared folds. They
 # get X = the scenario's adjustment set, so the number they report is the ATE (spec §6.7).
