@@ -652,16 +652,150 @@ def e12_causalml_r(data, adj, draw_seed, *, p_true=None, e_hat=None):
     return ci_row(100 * learner.estimate_ate(X, T, Y, p=e_hat)[0].item())
 
 # %% [markdown]
-# ## Fitted-object helper for refuters and sensitivity [C3] (spec §7)
-# `fit_e1` returns DoWhy's `(model, estimand, estimate)` for E1. Its EconML counterparts, `econml_route`
-# (E8, E9) and `fit_e9`, are in the EconML block above.
+# ## DoWhy estimators and reference rows [C3] (spec §6.5 to §6.7, Appendix B)
+# R0 to R2 and E1 to E4. Every DoWhy model is `CausalModel(data, treatment, outcome, common_causes=adj)`
+# with no `graph=` (a graph would silently change the backdoor set) and is estimated with
+# `target_units='ate'` and `effect_modifiers=[]`. `fit_e1` also serves the refuters (§7).
+#
+# **`_dowhy_fit`** builds a fresh model on a fresh copy of the data for every call. This matters:
+# DoWhy's propensity-score estimators write a `propensity_score` column into the model's data and
+# reuse it if it exists, so sharing one model between methods (or between R2 and E4) would silently
+# reuse the first method's clipped propensity.
+
+# %%
+import statsmodels.api as sm
+from dowhy import CausalModel
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+
+def _dowhy_fit(data, adj, method_name, method_params=None, confidence_intervals=False):
+    """(model, estimand, estimate) from a fresh DoWhy model; the estimate is on the 0-1 outcome scale."""
+    model = CausalModel(data=data[["treatment", "gave", *adj]].copy(), treatment="treatment",
+                        outcome="gave", common_causes=list(adj))
+    estimand = model.identify_effect(proceed_when_unidentifiable=True)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="The copy keyword is deprecated")  # DoWhy 0.14 on pandas 3
+        estimate = model.estimate_effect(estimand, method_name=method_name, target_units="ate",
+                                         effect_modifiers=[], method_params=method_params,
+                                         confidence_intervals=confidence_intervals)
+    return model, estimand, estimate
+
+# %% [markdown]
+# **`_ps_model`** is the propensity model for E2 to E4: standardize, then an unpenalized logistic
+# regression (`C=np.inf`; `penalty=None` prints a FutureWarning in scikit-learn 1.9.1). It is correctly
+# specified in scenario A and wrong in B by design (spec §6.6).
+
+# %%
+def _ps_model():
+    return make_pipeline(StandardScaler(), LogisticRegression(C=np.inf, max_iter=2000))
+
+# %% [markdown]
+# **R0, naive difference in means.** The confounded answer every method is trying to beat.
+
+# %%
+@register("R0")
+def r0_naive(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    return ci_row(difference_in_means_pp(data["gave"], data["treatment"])[0])
+
+# %% [markdown]
+# **R1, oracle-p IPW (Hájek).** Inverse-probability weights from the *true* targeting probability, with
+# each arm's weights normalized to sum to one. It is the best any propensity method could do. Without
+# `p_true` (the untargeted RCT) every person has the same probability, which reduces R1 to R0.
+
+# %%
+@register("R1")
+def r1_oracle_ipw(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    T = data["treatment"].to_numpy(dtype=float)
+    Y = data["gave"].to_numpy(dtype=float)
+    p = np.full(len(T), T.mean()) if p_true is None else np.asarray(p_true, dtype=float)
+    w1, w0 = T / p, (1 - T) / (1 - p)
+    return ci_row(100 * ((w1 * Y).sum() / w1.sum() - (w0 * Y).sum() / w0.sum()))
+
+# %% [markdown]
+# **R2, DoWhy default IPW.** Everything left at DoWhy's defaults: `LogisticRegression()`, `ips_weight`
+# and clipping at [0.05, 0.95]. It is exempt from the §6.6 clipping rule by design.
+
+# %%
+@register("R2")
+def r2_dowhy_default_ipw(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    estimate = _dowhy_fit(data, adj, "backdoor.propensity_score_weighting")[2]
+    return ci_row(100 * estimate.value)
+
+# %% [markdown]
+# **`fit_e1`** fits E1 with DoWhy's `backdoor.linear_regression` and returns `(model, estimand, estimate)`
+# for the refuters (§7). `estimate.value` is on the 0-1 scale, and `estimate.get_confidence_intervals()`
+# is DoWhy's default (non-robust) interval, which the notebook shows beside the HC2 interval.
 
 # %%
 def fit_e1(data, adj):
-    raise NotImplementedError("[C3]")
+    return _dowhy_fit(data, adj, "backdoor.linear_regression", confidence_intervals=True)
+
+# %% [markdown]
+# **E1, DoWhy-OLS.** The point estimate comes from DoWhy. The official CI is statsmodels OLS with `HC2`
+# errors on the identical design (a constant, the treatment and the adjustment set); DoWhy's own CI is
+# not heteroskedasticity-robust (spec §6.7).
+
+# %%
+@register("E1")
+def e1_dowhy_ols(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    estimate = fit_e1(data, adj)[2]
+    design = sm.add_constant(data[["treatment", *adj]].astype(float), has_constant="add")
+    fit = sm.OLS(data["gave"].astype(float), design).fit(cov_type="HC2")
+    lo, hi = fit.conf_int(alpha=0.05).loc["treatment"]
+    return ci_row(100 * estimate.value, 100 * lo, 100 * hi)
+
+# %% [markdown]
+# **E2, DoWhy-PS-Strat-LR.** Five propensity strata with `clipping_threshold=1`, so a stratum is dropped
+# when it has one or no treated or control unit. No CI.
+
+# %%
+@register("E2")
+def e2_ps_stratification(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    params = dict(propensity_score_model=_ps_model(), num_strata=5, clipping_threshold=1)
+    estimate = _dowhy_fit(data, adj, "backdoor.propensity_score_stratification", params)[2]
+    return ci_row(100 * estimate.value)
+
+# %% [markdown]
+# **`e2_dropped_strata`** counts the strata E2 drops, from the same fitted propensity and DoWhy's own
+# binning: `round(rank / n * 5)`, which gives up to six labels (the two end bins are half-width). A
+# stratum is dropped when its smaller arm has at most `clipping_threshold=1` unit. It is computed for
+# the notebook, not stored.
+
+# %%
+def e2_dropped_strata(data, adj):
+    """dict(n_strata=..., n_dropped=...) for E2 on these rows."""
+    model = _ps_model().fit(data[list(adj)], data["treatment"])
+    ps = pd.Series(model.predict_proba(data[list(adj)])[:, 1], index=data.index)
+    strata = ((ps.rank(ascending=True) / len(ps)) * 5).round(0)
+    smaller_arm = data["treatment"].groupby(strata).agg(lambda t: min((t == 1).sum(), (t == 0).sum()))
+    return dict(n_strata=int(len(smaller_arm)), n_dropped=int((smaller_arm <= 1).sum()))
+
+# %% [markdown]
+# **E3, DoWhy-PS-Match-LR.** DoWhy's defaults: one nearest neighbour on the propensity, with replacement.
+# No clipping, because matching uses distances. No CI.
+
+# %%
+@register("E3")
+def e3_ps_matching(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    estimate = _dowhy_fit(data, adj, "backdoor.propensity_score_matching",
+                          dict(propensity_score_model=_ps_model()))[2]
+    return ci_row(100 * estimate.value)
+
+# %% [markdown]
+# **E4, DoWhy-PS-IPW-LR.** Hájek (normalized) weights with the propensity clipped to [0.01, 0.99]. No CI.
+
+# %%
+@register("E4")
+def e4_ps_ipw(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    params = dict(propensity_score_model=_ps_model(), weighting_scheme="ips_normalized_weight",
+                  min_ps_score=0.01, max_ps_score=0.99)
+    estimate = _dowhy_fit(data, adj, "backdoor.propensity_score_weighting", params)[2]
+    return ci_row(100 * estimate.value)
 
 
-__all__ += ["fit_e1"]
+__all__ += ["fit_e1", "e2_dropped_strata"]
 
 # %% [markdown]
 # ## Draw-level diagnostics [C7d] (spec §6.10)
