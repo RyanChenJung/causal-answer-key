@@ -723,13 +723,127 @@ __all__ += ["draw_diagnostics"]
 # scenario; candidate-only columns NaN elsewhere). `goto` applies §6.9 and returns
 # dict(primary, co, fallback, scores).
 
+# %% [markdown]
+# **`_borderline`** is True when a value lies within 2 MC SEs of any of its thresholds (spec §6.8, after
+# Morris, White and Crowther 2019), and NA when the value or its MC SE is not finite.
+
+# %%
+def _borderline(value, mcse, *thresholds):
+    if not (np.isfinite(value) and np.isfinite(mcse)):
+        return pd.NA
+    return bool(min(abs(value - t) for t in thresholds) <= 2 * mcse)
+
+# %% [markdown]
+# **`_metrics_row`** computes the §6.8 metrics of one (scenario, estimator) group of draws. The columns are
+# explained under `metrics_table` below.
+
+# %%
+def _metrics_row(g, est, truth_pp, naive_mean):
+    x = g.estimate_pp.dropna().to_numpy(dtype=float)
+    n = len(x)
+    mean = x.mean() if n else np.nan
+    sd = x.std(ddof=1) if n > 1 else np.nan
+    bias = mean - truth_pp
+    mcse_bias = sd / np.sqrt(n) if n else np.nan
+    row = dict(mean_pp=mean, bias_pp=bias, sd_pp=sd,
+               rmse_pp=float(np.sqrt(np.mean((x - truth_pp) ** 2))) if n else np.nan, mcse_bias_pp=mcse_bias,
+               pct_bias_removed=100 * (1 - abs(bias) / abs(naive_mean - truth_pp)),
+               coverage_pct=np.nan, mcse_cov_pct=np.nan, se_ratio=np.nan, mcse_seratio=np.nan,
+               ci_width_pp=np.nan, n_draws=n,
+               pass_bias=pd.NA if np.isnan(bias) else bool(abs(bias) <= TIE_BAND_PP),
+               pass_cov=pd.NA, pass_seratio=pd.NA, pass_all=pd.NA,
+               borderline_bias=_borderline(abs(bias), mcse_bias, TIE_BAND_PP),
+               borderline_cov=pd.NA, borderline_seratio=pd.NA)
+    if est not in CANDIDATES:
+        return row
+    ci = g.dropna(subset=["estimate_pp", "ci_lo_pp", "ci_hi_pp"])
+    if len(ci):
+        cov = float(((ci.ci_lo_pp <= truth_pp) & (truth_pp <= ci.ci_hi_pp)).mean())
+        mcse_cov = 100 * np.sqrt(cov * (1 - cov) / len(ci))
+        row.update(coverage_pct=100 * cov, mcse_cov_pct=mcse_cov, ci_width_pp=float((ci.ci_hi_pp - ci.ci_lo_pp).mean()),
+                   pass_cov=cov >= 0.90, borderline_cov=_borderline(100 * cov, mcse_cov, 90.0))
+    if len(ci) and sd > 0:
+        se = ci.se_pp.fillna((ci.ci_hi_pp - ci.ci_lo_pp) / (2 * 1.959964))  # §12.8's definition of se_pp
+        ratio = float(se.mean()) / sd
+        mcse_ratio = ratio / np.sqrt(2 * (n - 1))
+        row.update(se_ratio=ratio, mcse_seratio=mcse_ratio, pass_seratio=0.9 <= ratio <= 1.6,
+                   borderline_seratio=_borderline(ratio, mcse_ratio, 0.9, 1.6))
+    flags = [row["pass_bias"], row["pass_cov"], row["pass_seratio"]]
+    row["pass_all"] = pd.NA if any(f is pd.NA for f in flags) else bool(all(flags))
+    return row
+
+# %% [markdown]
+# **`metrics_table`** computes the §6.8 metrics for every (scenario, estimator) in a draws table with the
+# `results/benchmark_draws.csv` columns (§12.8). Rows are indexed by (scenario, estimator) in the order A, B,
+# C, C-proxy and `ESTIMATOR_IDS`; the index levels are ordered categoricals, so `unstack` keeps that order.
+# - `n_draws` counts the draws with an estimate. The MC SEs of the bias and of the SE ratio use it, never a
+#   hardcoded 50. Coverage, its MC SE, the CI width and the reported SE use the draws that have a CI, which is
+#   the same set unless a CI is missing.
+# - `sd_pp` is the empirical SD (ddof = 1). `rmse_pp` is the root mean squared error against the truth.
+# - `pct_bias_removed` is 100 × (1 − |mean − truth| / |mean of R0 − truth|), from the draw means within each
+#   scenario. C-proxy has no R0 rows, so it uses C's naive mean, as §6.4 says.
+# - The candidate columns (coverage, SE ratio, CI width) and their pass and borderline flags are NA for the
+#   other estimators. So is `pass_all`, because only candidates are eligible (§6.9).
+# - The flags are pandas `boolean`. NA means "not eligible" or "cannot be computed" (for example an SE ratio
+#   with a zero SD), so use `.fillna(False)` before `if` or `np.where`.
+# - The §6.11 RCT unit is a single draw, not a 50-draw scenario, so it is left out. Duplicate
+#   (scenario, draw, estimator) rows raise an error, because they would shrink every MC SE.
+
 # %%
 def metrics_table(draws, truth_pp=TRUTH_PP):
-    raise NotImplementedError("[C10]")
+    d = draws[draws.scenario != "RCT"]
+    if d.empty:
+        raise ValueError("draws has no A, B, C or Cproxy rows")
+    if d.duplicated(["scenario", "draw", "estimator"]).any():
+        raise ValueError("draws has duplicate (scenario, draw, estimator) rows")
+    naive = d[d.estimator == "R0"].groupby("scenario").estimate_pp.mean()
+    if "C" in naive.index and "Cproxy" not in naive.index:
+        naive["Cproxy"] = naive["C"]  # §6.4: C-proxy's naive estimate equals C's
+    rows = [dict(scenario=s, estimator=e, **_metrics_row(g, e, truth_pp, naive.get(s, np.nan)))
+            for (s, e), g in d.groupby(["scenario", "estimator"], sort=False)]
+    flags = [c for c in rows[0] if c.startswith(("pass_", "borderline_"))]
+    table = pd.DataFrame(rows).astype({c: "boolean" for c in flags})
+    for col, known in (("scenario", ["A", "B", "C", "Cproxy"]), ("estimator", list(ESTIMATOR_IDS))):
+        present = set(table[col])
+        cats = [v for v in known if v in present] + sorted(present - set(known))
+        table[col] = pd.Categorical(table[col], categories=cats, ordered=True)
+    return table.set_index(["scenario", "estimator"]).sort_index()
 
+# %% [markdown]
+# **`goto`** applies the §6.9 rule to a `metrics_table`. Only scenarios A and B count.
+# - A candidate passes when `pass_all` holds in both A and B. Its score is (RMSE_A + RMSE_B) / 2, unrounded.
+# - The band holds the passers within `TIE_BAND_PP` of the best passing score.
+# - The primary go-to is the best-scoring E8, E9 or E10 in the band, else the best-scoring passer. The co-go-to
+#   is the best-scoring remaining passer in the band.
+# - With no passer, `fallback` is the candidate with the smallest max(|bias_A|, |bias_B|).
+# - Equal scores are ordered as in `CANDIDATES`. `scores` covers every candidate with A and B rows, and the
+#   function prints the candidates it had to leave out (in dev runs, before every estimator is registered).
 
+# %%
 def goto(metrics):
-    raise NotImplementedError("[C10]")
+    def at(scenario, est, col):
+        return metrics.loc[(scenario, est), col]
+
+    def passes(est):
+        return all(pd.notna(at(s, est, "pass_all")) and bool(at(s, est, "pass_all")) for s in ("A", "B"))
+
+    cands = [e for e in CANDIDATES if ("A", e) in metrics.index and ("B", e) in metrics.index]
+    if missing := [e for e in CANDIDATES if e not in cands]:
+        print(f"goto: no A and B rows for {', '.join(missing)}, so they are not scored")
+    if not cands:
+        raise ValueError("goto needs A and B rows for at least one candidate")
+    scores = {e: float((at("A", e, "rmse_pp") + at("B", e, "rmse_pp")) / 2) for e in cands}
+    passed = [e for e in cands if passes(e)]
+    if not passed:
+        worst_bias = {e: max(abs(at("A", e, "bias_pp")), abs(at("B", e, "bias_pp"))) for e in cands}
+        known = [e for e in cands if np.isfinite(worst_bias[e])]
+        fallback = min(known, key=lambda e: worst_bias[e]) if known else None
+        return dict(primary=None, co=None, fallback=fallback, scores=scores)
+    ranked = sorted(passed, key=lambda e: scores[e])
+    band = [e for e in ranked if scores[e] - scores[ranked[0]] <= TIE_BAND_PP]
+    primary = next((e for e in band if e in ("E8", "E9", "E10")), ranked[0])
+    co = next((e for e in band if e != primary), None)
+    return dict(primary=primary, co=co, fallback=None, scores=scores)
 
 
 __all__ += ["metrics_table", "goto"]
