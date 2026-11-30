@@ -724,6 +724,7 @@ __all__ += ["draw_diagnostics"]
 # **Names.** The §12.8 columns of the two per-draw files, and the units each run mode computes.
 
 # %%
+import io
 import json
 import platform
 import subprocess
@@ -753,16 +754,18 @@ def benchmark_units(mode):
     return units + [("RCT", 0)] if mode == "full" else units
 
 # %% [markdown]
-# **`git_hash`** is the commit the rows were computed at, with `-dirty` when tracked files have uncommitted
-# changes, so a cache can always be traced to its code.
+# **`git_hash`** is the commit the rows were computed at, so a cache can always be traced to its code. When
+# tracked files have uncommitted changes it adds `-dirty-` and 8 hex digits of the diff's SHA-1, so two
+# different edits of the same commit never share a hash (dev mode reuses rows only from the same hash).
 
 # %%
 def git_hash():
     def git(*args):
-        return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True).stdout
 
-    head = git("rev-parse", "HEAD") or "unknown"
-    return head + ("-dirty" if git("status", "--porcelain", "--untracked-files=no") else "")
+    head = git("rev-parse", "HEAD").strip() or "unknown"
+    diff = git("diff", "HEAD")
+    return f"{head}-dirty-{hashlib.sha1(diff.encode()).hexdigest()[:8]}" if diff else head
 
 # %% [markdown]
 # **`unit_inputs`** returns what every estimator of one unit receives: the rows, the adjustment set, the
@@ -781,6 +784,9 @@ def unit_inputs(df, scenario, d):
 # **`run_unit`** computes one unit. It calls `shared_propensity` once and passes the same `e_hat` to every
 # estimator and to `draw_diagnostics`. It returns the unit's §12.8 rows, plus its diagnostics row for A, B
 # and C (C-proxy and the RCT have none: §6.10 grades A, B and C only). It runs inside a worker process.
+# Each estimator and the diagnostics get their own copy of the rows: DoWhy's propensity-score estimators
+# write a `propensity_score` column into the frame they get and reuse it if it is already there, so a
+# shared frame would hand R2's propensity to E3 and E4.
 
 # %%
 _unit_df = []
@@ -795,32 +801,51 @@ def run_unit(scenario, d, estimators, code_hash):
     rows = []
     for est_id in estimators:
         start = time.perf_counter()
-        result = ESTIMATORS[est_id](data, adj, draw_seed, p_true=p_true, e_hat=e_hat)
+        result = ESTIMATORS[est_id](data.copy(), adj, draw_seed, p_true=p_true, e_hat=e_hat)
         rows.append(dict(scenario=scenario, draw=d, draw_seed=draw_seed, estimator=est_id, **result,
                          n_kept=len(data), n_treated=int(T.sum()), runtime_s=time.perf_counter() - start,
                          git_hash=code_hash))
     diagnostics = None
     if scenario in SCENARIOS:
-        diagnostics = dict(scenario=scenario, draw=d, **draw_diagnostics(data, adj, e_hat, draw_seed))
+        diagnostics = dict(scenario=scenario, draw=d, **draw_diagnostics(data.copy(), adj, e_hat, draw_seed))
     return rows, diagnostics
 
 # %% [markdown]
-# **`complete_units`** reads a cache and keeps only finished units: a unit counts as done only if it has a
-# row for every estimator it must have and, for A, B and C, its diagnostics row (spec §6.12). Rows of a
-# partial unit are dropped, so that unit is computed again from scratch.
+# **`_read`** reads one per-draw file as a stop may have left it. A missing or 0-byte file is an empty
+# table. A last line without its newline was cut by the stop and is dropped. A `draw` that does not parse
+# is read as NaN, so its row belongs to no unit.
 
 # %%
 def _read(path, columns):
     path = Path(path)
-    return pd.read_csv(path, dtype={"scenario": str}) if path.exists() else pd.DataFrame(columns=columns)
+    text = path.read_text() if path.exists() else ""
+    text = text[: text.rfind("\n") + 1]
+    if not text.strip():
+        return pd.DataFrame(columns=columns)
+    table = pd.read_csv(io.StringIO(text), dtype={"scenario": str})
+    table["draw"] = pd.to_numeric(table["draw"], errors="coerce")
+    return table
+
+# %% [markdown]
+# **`complete_units`** keeps only finished units: a unit counts as done only if it has a row for every
+# estimator it must have, none of those rows is missing a value it must have (`VALUE_COLUMNS`; the CI and
+# SE may be blank), and, for A, B and C, it has its diagnostics row (spec §6.12). Rows of a partial unit
+# are dropped, so that unit is computed again from scratch. Given `code_hash`, rows computed by other code
+# do not count (dev mode).
+
+# %%
+VALUE_COLUMNS = ["scenario", "draw", "draw_seed", "estimator", "estimate_pp", "n_kept", "n_treated", "runtime_s",
+                 "git_hash"]
 
 
-def complete_units(draws, diagnostics, required):
+def complete_units(draws, diagnostics, required, code_hash=None):
     """(set of done (scenario, draw), their draw rows, their diagnostics rows); required(s) lists the IDs.
     With diagnostics=None the diagnostics rows are not checked (cache mode reads only the draw rows)."""
     done = set()
-    for (s, d), rows in draws.groupby(["scenario", "draw"]):
-        has_rows = sorted(rows.estimator) == sorted(required(s))
+    current = draws if code_hash is None else draws[draws.git_hash == code_hash]
+    for (s, d), rows in current.groupby(["scenario", "draw"]):
+        whole = not rows[[c for c in VALUE_COLUMNS if c in rows]].isna().any().any()
+        has_rows = whole and sorted(rows.estimator) == sorted(required(s))
         has_diag = (diagnostics is None or s not in SCENARIOS
                     or ((diagnostics.scenario == s) & (diagnostics.draw == d)).sum() == 1)
         if has_rows and has_diag:
@@ -829,7 +854,9 @@ def complete_units(draws, diagnostics, required):
     def keep(table):
         if table is None:
             return None
-        mask = np.array([(s, int(d)) in done for s, d in zip(table.scenario, table.draw)], dtype=bool)
+        mask = np.array([(s, d) in done for s, d in zip(table.scenario, table.draw)], dtype=bool)
+        if code_hash is not None and "git_hash" in table:
+            mask &= (table.git_hash == code_hash).to_numpy()
         return table.loc[mask]
 
     return done, keep(draws), keep(diagnostics)
@@ -850,18 +877,36 @@ def _append(path, rows, columns):
         os.fsync(f.fileno())
 
 # %% [markdown]
-# **`write_run_log`** writes `run_log.json` (spec §12.8): the commit, package versions, machine, worker count,
-# start, end and runtime of this run. Earlier runs of the same cache are kept under `earlier_runs`.
+# **`_rewrite`** replaces a file with the finished units only. It writes a temporary file next to it and
+# then swaps it in with `os.replace`, so a stop during the rewrite leaves the old file whole.
 
 # %%
-LOGGED_PACKAGES = ("dowhy", "econml", "causalml", "lightgbm", "scikit-learn", "numpy", "pandas", "scipy",
-                   "statsmodels", "joblib")
+def _rewrite(path, table):
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", newline="") as f:
+        table.to_csv(f, index=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
+# %% [markdown]
+# **`_machine`** names the chip, core count and OS for the run log.
 
+# %%
 def _machine():
     """Chip, core count and OS, without the host name (the log is committed to a public repo)."""
     chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
     return f"{chip or platform.processor() or platform.machine()}, {os.cpu_count()} cores, {platform.platform()}"
+
+# %% [markdown]
+# **`write_run_log`** writes `run_log.json` (spec §12.8): the commit, package versions, machine, worker count,
+# start, end and runtime of this run. Earlier runs of the same cache are kept under `earlier_runs`. A run
+# that computed nothing writes no log, so a rerun never replaces the production run's record.
+
+# %%
+LOGGED_PACKAGES = ("dowhy", "econml", "causalml", "lightgbm", "scikit-learn", "numpy", "pandas", "scipy",
+                   "statsmodels", "joblib")
 
 
 def write_run_log(path, start, end, n_workers, code_hash, n_units_computed):
@@ -882,7 +927,9 @@ def write_run_log(path, start, end, n_workers, code_hash, n_units_computed):
 # set before any worker starts, and every estimator is single-threaded inside its worker (spec §6.12). In
 # `full` mode every estimator must be registered; in `dev` mode the ones not registered yet are skipped.
 # `paths`, `units` and `estimators` exist for the tests (full mode refuses `estimators`). It returns
-# the units it computed.
+# the units it computed. Dev mode counts only rows computed by the current code (`git_hash`), so a rerun
+# after an estimator change recomputes them; full mode keeps every finished unit but warns when the cache
+# holds rows from other code.
 
 # %%
 from joblib import Parallel, delayed
@@ -904,27 +951,35 @@ def run_benchmark(mode=None, n_workers=None, units=None, estimators=None, paths=
 
     names = (BENCHMARK_DRAWS, DIAGNOSTICS_DRAWS, RUN_LOG)
     paths = paths or {name: results_path(name, dev=(mode == "dev")) for name in names}
+    code_hash, start = git_hash(), datetime.now(timezone.utc)
     done, draws, diagnostics = complete_units(_read(paths[BENCHMARK_DRAWS], DRAW_COLUMNS),
-                                              _read(paths[DIAGNOSTICS_DRAWS], DIAGNOSTIC_COLUMNS), required)
+                                              _read(paths[DIAGNOSTICS_DRAWS], DIAGNOSTIC_COLUMNS), required,
+                                              code_hash=code_hash if mode == "dev" else None)
+    other = sorted(set(draws.git_hash.astype(str)) - {code_hash})
+    if other:
+        print(f"WARNING: the cache holds rows computed by other code ({', '.join(other)}); "
+              f"this run is {code_hash}")
     for name, table in ((BENCHMARK_DRAWS, draws), (DIAGNOSTICS_DRAWS, diagnostics)):
         if Path(paths[name]).exists():  # rewrite without partial units before appending
-            table.to_csv(paths[name], index=False)
+            _rewrite(paths[name], table)
     todo = [u for u in (units or benchmark_units(mode)) if u not in done]
     n_workers = n_workers or max(1, (os.cpu_count() or 2) - 1)
     for var in THREAD_VARIABLES:
         os.environ[var] = "1"
-    code_hash, start = git_hash(), datetime.now(timezone.utc)
     print(f"{mode}: {len(done)} units in the cache, computing {len(todo)} on {n_workers} workers")
     tasks = (delayed(run_unit)(s, d, required(s), code_hash) for s, d in todo)
     for rows, diag in Parallel(n_jobs=n_workers, backend="loky", return_as="generator_unordered")(tasks):
         _append(paths[DIAGNOSTICS_DRAWS], [diag] if diag else [], DIAGNOSTIC_COLUMNS)
         _append(paths[BENCHMARK_DRAWS], rows, DRAW_COLUMNS)
-    write_run_log(paths[RUN_LOG], start, datetime.now(timezone.utc), n_workers, code_hash, len(todo))
+    if todo:
+        write_run_log(paths[RUN_LOG], start, datetime.now(timezone.utc), n_workers, code_hash, len(todo))
     return todo
 
 # %% [markdown]
 # **`load_benchmark`** is cache mode (spec §12.5): it reads a cache, never adds to it, and prints where the
-# rows came from. Only finished units are returned; the count is out of the 200 OSRCT units.
+# rows came from. Only finished units are returned; the count is out of the 200 OSRCT units. The date is
+# the end of the last run that computed units, and the runtime is the total over those runs (a resumed
+# run adds its minutes to the first one's).
 
 # %%
 def load_benchmark(draws_path=None, log_path=None, estimators=None):
@@ -936,10 +991,12 @@ def load_benchmark(draws_path=None, log_path=None, estimators=None):
 
     done, draws, _ = complete_units(_read(draws_path, DRAW_COLUMNS), None, required)
     log = json.loads(log_path.read_text()) if log_path.exists() else {}
+    runs = [r for r in log.pop("earlier_runs", []) + [log] if r.get("units_computed")]
+    end = runs[-1]["end"][:10] if runs else "unknown date"
+    runtime = round(sum(r["runtime_min"] for r in runs), 2) if runs else "unknown"
     hashes = ", ".join(sorted(draws.git_hash.astype(str).unique())) or "none"
     k = sum(s != "RCT" for s, _ in done)
-    print(f"loaded {k}/{N_UNITS} units generated by this code at commit {hashes} on "
-          f"{log.get('end', 'unknown date')[:10]}, runtime {log.get('runtime_min', 'unknown')} min")
+    print(f"loaded {k}/{N_UNITS} units generated by this code at commit {hashes} on {end}, runtime {runtime} min")
     return draws
 
 # %% [markdown]
@@ -967,8 +1024,8 @@ def recheck_cache(draws_path, scenario="A", draws=DEV_DRAWS):
 
 
 __all__ += ["BENCHMARK_DRAWS", "DIAGNOSTICS_DRAWS", "RUN_LOG", "DRAW_COLUMNS", "DIAGNOSTIC_COLUMNS",
-            "UNIT_SCENARIOS", "DEV_DRAWS", "N_UNITS", "unit_estimators", "benchmark_units", "git_hash",
-            "unit_inputs", "run_unit", "complete_units", "write_run_log", "run_benchmark", "load_benchmark",
+            "UNIT_SCENARIOS", "DEV_DRAWS", "N_UNITS", "VALUE_COLUMNS", "unit_estimators", "benchmark_units",
+            "git_hash", "unit_inputs", "run_unit", "complete_units", "write_run_log", "run_benchmark", "load_benchmark",
             "recheck_cache"]
 
 # %% [markdown]
