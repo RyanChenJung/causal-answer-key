@@ -783,10 +783,10 @@ gh issue list --state open --limit 500 --json assignees,labels --jq '[.[] | {who
 
 | Member | GitHub login | Stream lead | Review partner | Speaker block | Zoom role |
 |---|---|---|---|---|---|
-| Ryan | `RyanChenJung` | A (and PM) | Hoon (D) | set at 12-01 | |
-| Adi | `asingh49-cmd` | B | Yuta (C) | set at 12-01 | Backup screen sharer |
-| Hoon | `jhoonyum` | D | Ryan (A) | set at 12-01 | Screen sharer |
-| Yuta | `yutakoba120` | C | Adi (B) | set at 12-01 | |
+| Ryan | `RyanChenJung` | A (and PM) | Hoon (D) | 1 (slides 1 to 3) | |
+| Adi | `asingh49-cmd` | B | Yuta (C) | 3 (slides 7 to 9) | Backup screen sharer |
+| Hoon | `jhoonyum` | D | Ryan (A) | 4 (slides 10 and 11) | Screen sharer |
+| Yuta | `yutakoba120` | C | Adi (B) | 2 (slides 4 to 6) | |
 
 - **Stream leads.** A stream lead owns that stream's notebooks and decides inside the stream. Individual tickets can go to any member, by open hours (§14).
 - **Roles.** Ryan is PM: he runs the Issues and the cadence, and breaks ties on cross-stream questions after 24 hours without consensus.
@@ -870,7 +870,7 @@ Slide wording: *"Go-to rule pre-registered 2026-11-25 (tag `spec-v1`), written a
 
 | Date | Change | Reason | Approved by |
 |---|---|---|---|
-| | | | |
+| 2026-11-30 | §15: the speaker blocks are filled in (Ryan 1, Yuta 2, Adi 3, Hoon 4). | §11 and §15 leave the speakers to the 12-01 checkpoint. The team set them on #18, with no objections by the 11-30 20:00 CST deadline. No number changes. | *pending: two approvals on this PR* |
 
 ---
 
