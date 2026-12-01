@@ -721,7 +721,7 @@ __all__ += ["draw_diagnostics"]
 # (A, B, C or RCT) gives one row per estimator, 16 in all; a C-proxy unit gives the four candidates'.
 # Workers compute units in parallel and return their rows; only the parent writes, one unit at a time.
 #
-# **Names.** The §12.8 columns of the two per-draw files, and the units each run mode computes.
+# **Names.** The §12.8 columns of the two per-draw files, and the loop's constants.
 
 # %%
 import io
@@ -741,12 +741,18 @@ DEV_DRAWS = (0, 1, 2)
 N_UNITS = len(UNIT_SCENARIOS) * N_DRAWS  # 200 (spec §6.4); the RCT unit comes on top
 THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
 
+# %% [markdown]
+# **`unit_estimators`** lists the estimators a unit of a scenario must have rows for.
 
+# %%
 def unit_estimators(scenario):
     """The estimator IDs a unit of this scenario must have rows for: 4 for C-proxy, 16 otherwise."""
     return CPROXY_ESTIMATORS if scenario == "Cproxy" else ESTIMATOR_IDS
 
+# %% [markdown]
+# **`benchmark_units`** lists the units each run mode computes.
 
+# %%
 def benchmark_units(mode):
     """dev: draws 0 to 2 of A, B, C and C-proxy. full: all 200 units plus the RCT unit (spec §12.5)."""
     draws = DEV_DRAWS if mode == "dev" else range(N_DRAWS)
@@ -787,6 +793,8 @@ def unit_inputs(df, scenario, d):
 # Each estimator and the diagnostics get their own copy of the rows: DoWhy's propensity-score estimators
 # write a `propensity_score` column into the frame they get and reuse it if it is already there, so a
 # shared frame would hand R2's propensity to E3 and E4.
+# An estimator that returns no estimate stops the run with its name and unit: a NaN row would leave the unit
+# unfinished, so it would be recomputed on every run and dropped in cache mode without a word.
 
 # %%
 _unit_df = []
@@ -802,6 +810,8 @@ def run_unit(scenario, d, estimators, code_hash):
     for est_id in estimators:
         start = time.perf_counter()
         result = ESTIMATORS[est_id](data.copy(), adj, draw_seed, p_true=p_true, e_hat=e_hat)
+        if not np.isfinite(result["estimate_pp"]):
+            raise ValueError(f"{est_id} returned no estimate for unit ({scenario}, {d})")
         rows.append(dict(scenario=scenario, draw=d, draw_seed=draw_seed, estimator=est_id, **result,
                          n_kept=len(data), n_treated=int(T.sum()), runtime_s=time.perf_counter() - start,
                          git_hash=code_hash))
