@@ -72,7 +72,7 @@ For each tool, say:
   - **Numbers.** Every notebook section I own was rerun in dev mode, and every number in its text, figures and `key_numbers.csv` comes from that run. Statements that rest on a library's behaviour (DoWhy, EconML, CausalML) were checked against the installed package's source.
   - **Tests and planted faults.**
     - The toolkit code in #69 and #70 has unit tests, and CI runs them on every pull request.
-    - For #69 and #70, Claude Code planted faults one at a time and checked that a test failed, then removed each one. The one planted fault no test caught is named in the #70 commit message.
+    - For #69 and #70, Claude Code planted faults one at a time and checked that a test failed, then removed each one. Every planted fault turned a test red. The one fault that was not planted, because no test could catch it, is named in the #70 commit message.
     - #71 to #73 have no unit tests. Their checks are asserts in the notebook, `scripts/check_notebooks.py` and a rerun of each section.
   - **Reviews of teammates' work.** The review agents recomputed key numbers with their own code and planted faults in the code under review. Claude Code checked each finding it posted against the code before posting.
   - **Partner review and CI.** Ryan reviewed and reran all five of my pull requests (#69 to #73) before approving, and CI must pass before a merge.
