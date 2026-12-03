@@ -784,10 +784,10 @@ gh issue list --state open --limit 500 --json assignees,labels --jq '[.[] | {who
 
 | Member | GitHub login | Stream lead | Review partner | Speaker block | Zoom role |
 |---|---|---|---|---|---|
-| Ryan | `RyanChenJung` | A (and PM) | Hoon (D) | set at 12-01 | |
-| Adi | `asingh49-cmd` | B | Yuta (C) | set at 12-01 | Backup screen sharer |
-| Hoon | `jhoonyum` | D | Ryan (A) | set at 12-01 | Screen sharer |
-| Yuta | `yutakoba120` | C | Adi (B) | set at 12-01 | |
+| Ryan | `RyanChenJung` | A (and PM) | Hoon (D) | 1 (slides 1 to 3) | |
+| Adi | `asingh49-cmd` | B | Yuta (C) | 3 (slides 7 to 9) | Backup screen sharer |
+| Hoon | `jhoonyum` | D | Ryan (A) | 4 (slides 10 and 11) | Screen sharer |
+| Yuta | `yutakoba120` | C | Adi (B) | 2 (slides 4 to 6) | |
 
 - **Stream leads.** A stream lead owns that stream's notebooks and decides inside the stream. Individual tickets can go to any member, by open hours (§14).
 - **Roles.** Ryan is PM: he runs the Issues and the cadence, and breaks ties on cross-stream questions after 24 hours without consensus.
@@ -874,6 +874,7 @@ Slide wording: *"Go-to rule pre-registered 2026-11-25 (tag `spec-v1`), written a
 | 2026-11-29 | §12.2, §12.5: the 50-draw loop's code lives in the shared toolkit (section 1) instead of section 5, which runs it. | The tests must import the loop to check resume, the run modes and the export recheck in CI. The submitted notebook still shows the code in full. No number changes. Raised in the review of PR #70 (C7). | Hoon (2026-11-30) and Yuta (2026-12-02), PR #74 |
 | 2026-11-29 | §11: the deck lives in the team's Google shared drive instead of UChicago OneDrive, and is edited only in the browser. | The deck (#17) was set up there and is already shared with all four members. Browser-only editing keeps one copy, so no edits are lost. No number changes. | Hoon (2026-11-30) and Yuta (2026-12-02), PR #74 |
 | 2026-11-29 | §5: `falsify_graph` uses GCM with linear prediction models on all rows, instead of DoWhy's default (nonlinear) models with a 10,000-row fallback. | The default models take about 2 minutes per permuted DAG at 10,000 rows, about 3 hours per graph at 100 permutations, so the fallback cannot finish; linear GCM on all 48,899 rows takes seconds. The nonlinear version stays in `02_structure` (`GCM_MODELS = "nonlinear"`). No benchmark number changes. Raised while implementing #33 (B2). | Hoon (2026-11-30) and Yuta (2026-12-02), PR #74 |
+| 2026-11-30 | §15: the speaker blocks are filled in (Ryan 1, Yuta 2, Adi 3, Hoon 4). | §11 and §15 leave the speakers to the 12-01 checkpoint. The team set them on #18, with no objections by the 11-30 20:00 CST deadline. No number changes. | Hoon (2026-12-01) and Yuta (2026-12-02), PR #81 |
 
 ---
 
