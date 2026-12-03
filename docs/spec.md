@@ -172,10 +172,10 @@ Owner: workstream B.
 - **Identification** with DoWhy `identify_effect` on this DAG. The backdoor set is empty in the RCT and equals the targeting variables in the OSRCT samples. One markdown cell writes out the truncated-product derivation [W9] and the adjustment formula [W5]. This cell is markdown only; the computed hand adjustment formula is an optional item (§10).
 - **Graph refutation** with DoWhy `falsify_graph` [W5]:
   - Run on the full RCT and on scenario A, draw 0.
-  - `falsify_graph` has no seed argument; it uses numpy's global random state. So call `dowhy.gcm.util.general.set_random_seed(20261208)` right before `falsify_graph(G, data, independence_test=generalised_cov_based, conditional_independence_test=generalised_cov_based, n_permutations=100, n_jobs=1, allow_data_subset=False, plot_histogram=False)`.
-  - The test is the generalised covariance measure (GCM), `dowhy.gcm.independence_test.generalised_cov_measure.generalised_cov_based`. One line says why not the HSIC kernel test used in class: the kernel test is O(n²) at our row counts.
+  - `falsify_graph` has no seed argument; it uses numpy's global random state. So call `dowhy.gcm.util.general.set_random_seed(20261208)` right before `falsify_graph(G, data, independence_test=gcm, conditional_independence_test=gcm, n_permutations=100, n_jobs=1, allow_data_subset=False, plot_histogram=False, show_progress_bar=False)`.
+  - The test is the generalised covariance measure (GCM), `dowhy.gcm.independence_test.generalised_cov_measure.generalised_cov_based`, with linear prediction models, on all rows: `gcm = functools.partial(generalised_cov_based, prediction_model_X=create_linear_regressor, prediction_model_Y=create_linear_regressor)`, with `create_linear_regressor` from `dowhy.gcm.ml`. One line says why not the HSIC kernel test used in class: DoWhy's kernel test would use only a random 2,000 rows per test to stay affordable (the conditional test, KCI, is about O(n³)); GCM uses every row. One line says that linear models test only linear dependence.
   - GCM is documented for continuous variables, so the tests that involve the binary nodes (`treatment`, `gave`, `female`, `couple`, `red0`) are approximate. One line says so.
-  - If a run takes more than 10 minutes, use a fixed-seed sample of 10,000 rows and say so.
+  - DoWhy's default picks the model for every regression by 5-fold cross-validation over about ten candidates, most of them nonlinear. That takes about 2 minutes per permuted DAG at 10,000 rows, or about 3 hours per graph at 100 permutations, so it is not used. The notebook keeps it as an alternative: `GCM_MODELS = "nonlinear"` runs the default models with `n_jobs=1` on a fixed-seed sample of 3,000 rows with 10 permutations, about 10 to 20 minutes per graph, depending on the machine and its load. Only the linear run feeds the checks and `key_numbers.csv`.
   - Interpret in the course's terms ("better than X% of permuted DAGs", LMC violations), with a power caveat.
 - **Scenario C, two graphs side by side.** The *true graph* has recency latent, so DoWhy reports that the effect is not identifiable by backdoor. The *convenient graph* pretends recency is observed. The name "true graph" avoids clashing with "honest" causal forests.
 - **BIC comparison** of 2 to 3 hand-written alternative DAGs [A3, W9]:
@@ -541,7 +541,7 @@ Owner: workstream A.
   - the factorial partworths and 2-way interactions;
   - the census mismatch, why no IV/SEM/BN, and the tuning policy.
 - The closing slide carries references and one AI-disclosure line.
-- The deck is a PowerPoint file co-edited on UChicago OneDrive. Each slide footer carries its course-week tag.
+- The deck is a PowerPoint file in the team's Google shared drive. Everyone edits it in the browser, never by downloading and re-uploading it, so no one's edits are overwritten. Each slide footer carries its course-week tag.
 - Speakers need not be the analysts. Names are fixed at the 12-01 checkpoint, and every speaker learns the adjacent block.
 - **Timekeeper.** Speaker 1 keeps time after their block and signals at 4:30, at 7:30 (handoff due) and at 9:00 (30 seconds left).
 
@@ -613,6 +613,7 @@ causal-answer-key/
 - `ClippedClassifier` (§6.6);
 - the estimator functions, including the reference rows and E5d;
 - the scoring functions;
+- the 50-draw benchmark loop (§12.5);
 - the plotting style (owned by D).
 
 It is written in jupytext percent format, with one function per cell and a markdown cell above each one that says what it does. It defines `__all__`.
@@ -674,7 +675,7 @@ The question comes before the toolkit, so the reader sees what we ask before the
   - the A3-style BIC.
 
 ### 12.5 The benchmark inside the notebook
-- The 50-draw loop's code is fully shown in section 5.
+- The 50-draw loop's code is in the shared toolkit, so the tests can import it and section 1 shows it in full. Section 5 runs it and says what each unit does.
 - `RUN_MODE` is read from the environment variable of the same name and defaults to `"dev"`.
   - `"dev"` runs draws 0 to 2 of every scenario (A, B, C, C-proxy) and writes `results/dev/benchmark_draws.csv`, which is git-ignored. It never writes the production cache.
   - `"full"` computes all 200 units and the §6.11 RCT unit, resuming from `results/benchmark_draws.csv`. The production run uses it.
@@ -870,7 +871,9 @@ Slide wording: *"Go-to rule pre-registered 2026-11-25 (tag `spec-v1`), written a
 
 | Date | Change | Reason | Approved by |
 |---|---|---|---|
-| | | | |
+| 2026-11-29 | §12.2, §12.5: the 50-draw loop's code lives in the shared toolkit (section 1) instead of section 5, which runs it. | The tests must import the loop to check resume, the run modes and the export recheck in CI. The submitted notebook still shows the code in full. No number changes. Raised in the review of PR #70 (C7). | Hoon (2026-11-30) and Yuta (2026-12-02), PR #74 |
+| 2026-11-29 | §11: the deck lives in the team's Google shared drive instead of UChicago OneDrive, and is edited only in the browser. | The deck (#17) was set up there and is already shared with all four members. Browser-only editing keeps one copy, so no edits are lost. No number changes. | Hoon (2026-11-30) and Yuta (2026-12-02), PR #74 |
+| 2026-11-29 | §5: `falsify_graph` uses GCM with linear prediction models on all rows, instead of DoWhy's default (nonlinear) models with a 10,000-row fallback. | The default models take about 2 minutes per permuted DAG at 10,000 rows, about 3 hours per graph at 100 permutations, so the fallback cannot finish; linear GCM on all 48,899 rows takes seconds. The nonlinear version stays in `02_structure` (`GCM_MODELS = "nonlinear"`). No benchmark number changes. Raised while implementing #33 (B2). | Hoon (2026-11-30) and Yuta (2026-12-02), PR #74 |
 
 ---
 
