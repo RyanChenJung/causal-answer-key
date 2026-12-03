@@ -661,6 +661,10 @@ def e12_causalml_r(data, adj, draw_seed, *, p_true=None, e_hat=None):
 # DoWhy's propensity-score estimators write a `propensity_score` column into the model's data and
 # reuse it if it exists, so sharing one model between methods (or between R2 and E4) would silently
 # reuse the first method's clipped propensity.
+# It also puts the backdoor set back in the order of `adj`. Without a graph, `identify_effect` builds it
+# from a Python `set`, so its order depends on the process's string-hash seed, and the propensity models
+# are fitted on the columns in that order. The last bits of the scores then differ from one process to
+# the next, and E3's one-to-one matching, where tied scores are common, pairs different donors.
 
 # %%
 import statsmodels.api as sm
@@ -675,6 +679,9 @@ def _dowhy_fit(data, adj, method_name, method_params=None, confidence_intervals=
     model = CausalModel(data=data[["treatment", "gave", *adj]].copy(), treatment="treatment",
                         outcome="gave", common_causes=list(adj))
     estimand = model.identify_effect(proceed_when_unidentifiable=True)
+    for key, cols in estimand.backdoor_variables.items():
+        assert set(cols) == set(adj), (key, cols)
+        estimand.backdoor_variables[key] = list(adj)
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="The copy keyword is deprecated")  # DoWhy 0.14 on pandas 3
         estimate = model.estimate_effect(estimand, method_name=method_name, target_units="ate",
@@ -715,7 +722,9 @@ def r1_oracle_ipw(data, adj, draw_seed, *, p_true=None, e_hat=None):
 
 # %% [markdown]
 # **R2, DoWhy default IPW.** Everything left at DoWhy's defaults: `LogisticRegression()`, `ips_weight`
-# and clipping at [0.05, 0.95]. It is exempt from the §6.6 clipping rule by design.
+# and clipping at [0.05, 0.95]. It is exempt from the §6.6 clipping rule by design. In DoWhy 0.14,
+# `ips_weight` is already Hájek for the ATE (each arm's weighted sum is divided by that arm's weight sum),
+# so R2 and E4 differ only in the propensity model and the clipping.
 
 # %%
 @register("R2")
@@ -747,8 +756,8 @@ def e1_dowhy_ols(data, adj, draw_seed, *, p_true=None, e_hat=None):
     return ci_row(100 * estimate.value, 100 * lo, 100 * hi)
 
 # %% [markdown]
-# **E2, DoWhy-PS-Strat-LR.** Five propensity strata with `clipping_threshold=1`, so a stratum is dropped
-# when it has one or no treated or control unit. No CI.
+# **E2, DoWhy-PS-Strat-LR.** `num_strata=5`, which DoWhy turns into six rank bins (the two end bins are
+# half-width). A bin is dropped when either arm has one or no unit in it (`clipping_threshold=1`). No CI.
 
 # %%
 @register("E2")

@@ -1,9 +1,16 @@
 """Shared estimator contract (spec §6.5, §12.8): every registered estimator returns the ci_row keys on a
 dev draw. Estimators that are not registered yet are skipped."""
+import os
+import subprocess
+import sys
+
 import numpy as np
 import pandas as pd
 import pytest
 import statsmodels.api as sm
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 from answerkey.toolkit import (ADJUSTMENT_SETS, CANDIDATES, ESTIMATOR_IDS, ESTIMATORS, FEATURES, TIE_BAND_PP,
                                TRUTH_PP, complete_cases, difference_in_means_pp, e2_dropped_strata, fit_e1,
@@ -73,8 +80,11 @@ def test_r1_without_p_true_reduces_to_r0(rct):
     assert r1 == pytest.approx(ESTIMATORS["R0"](rct, FEATURES, 20261208)["estimate_pp"], abs=1e-9)
 
 
-def test_e1_point_is_dowhy_and_ci_is_hc2_on_the_same_design(dev_draw):
-    data, adj, seed, p_true, e_hat = dev_draw
+@pytest.mark.parametrize("scenario", ["A", "C"])
+def test_e1_point_is_dowhy_and_ci_is_hc2_on_the_same_design(scenario):
+    """A's adjustment set is all of FEATURES, so only C can tell `adj` from FEATURES in the design."""
+    data, _, seed = load_draw(load_data(verbose=False), scenario, 0)
+    adj = ADJUSTMENT_SETS[scenario]
     row = ESTIMATORS["E1"](data, adj, seed)
     design = sm.add_constant(data[["treatment", *adj]].astype(float), has_constant="add")
     ols = sm.OLS(data.gave.astype(float), design).fit(cov_type="HC2")
@@ -96,6 +106,82 @@ def test_scenario_c_adjustment_set_is_passed_through_unchanged():
     data, _, _ = load_draw(load_data(verbose=False), "C", 0)
     adj = ADJUSTMENT_SETS["C"]
     assert set(fit_e1(data, adj)[1].backdoor_variables["backdoor"]) == set(adj)
+
+
+@pytest.mark.parametrize("scenario", ["A", "C"])
+def test_dowhy_backdoor_set_keeps_the_order_of_adj(scenario):
+    """Without a graph DoWhy builds the backdoor set from a Python set, so its order follows the hash seed."""
+    data, _, _ = load_draw(load_data(verbose=False), scenario, 0)
+    adj = ADJUSTMENT_SETS[scenario]
+    estimand = fit_e1(data, adj)[1]
+    assert all(cols == list(adj) for cols in estimand.backdoor_variables.values())
+
+
+HASH_SEED_PROBE = """
+from answerkey.toolkit import ADJUSTMENT_SETS, ESTIMATORS, load_data, load_draw
+df = load_data(verbose=False)
+for scenario, est_id in [("C", "E3"), ("A", "R2")]:
+    data, _, seed = load_draw(df, scenario, 0)
+    print(est_id, scenario, repr(ESTIMATORS[est_id](data, ADJUSTMENT_SETS[scenario], seed)["estimate_pp"]))
+"""
+
+
+def test_e3_and_r2_do_not_depend_on_the_hash_seed():
+    """Each loky worker and notebook kernel has its own hash seed, and the export recheck (§12.5) compares
+    a fresh run with the cache at atol=1e-9. Without the fixed backdoor order, E3 on C draw 0 is 1.264 pp
+    under PYTHONHASHSEED=0 and 1.332 pp under 1, and R2 on A draw 0 moves in the sixth decimal."""
+    outputs = []
+    for hash_seed in ("0", "1"):
+        env = {**os.environ, "PYTHONHASHSEED": hash_seed}
+        run = subprocess.run([sys.executable, "-c", HASH_SEED_PROBE], env=env, capture_output=True, text=True,
+                             check=True)
+        outputs.append(run.stdout)
+    assert outputs[0] == outputs[1], outputs
+
+
+DOWHY_CALLS = {
+    "R2": ("backdoor.propensity_score_weighting", None),
+    "E1": ("backdoor.linear_regression", None),
+    "E2": ("backdoor.propensity_score_stratification", dict(num_strata=5, clipping_threshold=1)),
+    "E3": ("backdoor.propensity_score_matching", dict()),
+    "E4": ("backdoor.propensity_score_weighting",
+           dict(weighting_scheme="ips_normalized_weight", min_ps_score=0.01, max_ps_score=0.99)),
+}
+
+
+@pytest.mark.parametrize("est_id", DOWHY_CALLS)
+def test_dowhy_estimators_pass_the_frozen_settings(monkeypatch, dev_draw, est_id):
+    """Spec §6.5 to §6.7: the RCT tie band cannot see these settings, because there the propensity is
+    almost constant. So spy on the one call each estimator makes to DoWhy."""
+    from dowhy import CausalModel
+
+    calls = []
+    original = CausalModel.estimate_effect
+
+    def spy(self, estimand, **kwargs):
+        calls.append(kwargs)
+        return original(self, estimand, **kwargs)
+
+    monkeypatch.setattr(CausalModel, "estimate_effect", spy)
+    data, adj, seed, p_true, e_hat = dev_draw
+    ESTIMATORS[est_id](data, adj, seed)
+    assert len(calls) == 1
+    call = calls[0]
+    method_name, params = DOWHY_CALLS[est_id]
+    assert call["method_name"] == method_name
+    assert call["target_units"] == "ate"
+    assert call["effect_modifiers"] == []
+    if params is None:
+        assert call["method_params"] is None
+        return
+    got = dict(call["method_params"])
+    ps_model = got.pop("propensity_score_model")
+    assert got == params
+    assert isinstance(ps_model, Pipeline) and len(ps_model.steps) == 2
+    scaler, logit = (step for _, step in ps_model.steps)
+    assert type(scaler) is StandardScaler and scaler.get_params() == StandardScaler().get_params()
+    assert type(logit) is LogisticRegression
+    assert logit.get_params() == LogisticRegression(C=np.inf, max_iter=2000).get_params()
 
 
 def test_dowhy_methods_do_not_share_propensity_scores_or_touch_the_callers_data(dev_draw):
