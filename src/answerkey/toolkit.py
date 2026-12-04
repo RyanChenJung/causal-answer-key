@@ -1315,7 +1315,7 @@ __all__ += ["SMOKE", "SMOKE_CHILDREN", "smoke_draw", "check_ci_paths", "RUN_BUDG
 # mcse_bias_pp, pct_bias_removed, coverage_pct, mcse_cov_pct, se_ratio, mcse_seratio, ci_width_pp,
 # n_draws, pass_bias, pass_cov, pass_seratio, pass_all and borderline_bias/cov/seratio (pass_* per
 # scenario; candidate-only columns NaN elsewhere). `goto` applies §6.9 and returns
-# dict(primary, co, fallback, scores).
+# dict(primary, co, fallback, scores). `metrics_keys` lists the §12.8 keys they feed.
 
 # %% [markdown]
 # **`_borderline`** is True when a value lies within 2 MC SEs of any of its thresholds (spec §6.8, after
@@ -1439,8 +1439,44 @@ def goto(metrics):
     co = next((e for e in band if e != primary), None)
     return dict(primary=primary, co=co, fallback=None, scores=scores)
 
+# %% [markdown]
+# **`metrics_keys`** lists C10's slide numbers for `record_key` (spec §12.6, §12.8) from a `metrics_table` and
+# its `goto` result. Scenario and ID are lowercase (`cproxy` for C-proxy), and a key whose value is NA is left out.
+# - Every (scenario, estimator): `bias_<scen>_<id>_pp`, its MC SE `mcse_bias_<scen>_<id>_pp`, `rmse_<scen>_<id>_pp`
+#   and `pct_bias_removed_<scen>_<id>_pct`.
+# - The candidates: `cov_<scen>_<id>_pct` and `seratio_<scen>_<id>`, their MC SEs `mcse_cov_<scen>_<id>_pct` and
+#   `mcse_seratio_<scen>_<id>`, and the §6.9 score `score_<id>_pp`.
+# - Every scenario: `n_draws_<scen>_n`, its completed draws, and `naive_<scen>_pp`, R0's mean (C's for C-proxy, §6.4).
+# - `goto_ids`: the go-to IDs, primary first, as `E9;E8`. It is empty when no candidate passes, because the
+#   least-bad fallback is not a go-to (§6.9); an empty value reads back from the CSV as NaN.
+# - The MC SE, `% bias removed` (beyond E2), score and draw-count keys are new (§12.8 allows new keys by PR). The
+#   full-scoreboard and tie-rule backup slides show them.
 
-__all__ += ["metrics_table", "goto"]
+# %%
+_METRIC_KEYS = (("bias", "bias_pp", "pp"), ("mcse_bias", "mcse_bias_pp", "pp"), ("rmse", "rmse_pp", "pp"),
+                ("pct_bias_removed", "pct_bias_removed", "pct"), ("cov", "coverage_pct", "pct"),
+                ("mcse_cov", "mcse_cov_pct", "pct"), ("seratio", "se_ratio", "ratio"),
+                ("mcse_seratio", "mcse_seratio", "ratio"))
+
+
+def metrics_keys(metrics, result):
+    keys = []
+    for (s, e), m in metrics.iterrows():
+        for name, col, unit in _METRIC_KEYS:
+            suffix = "" if unit == "ratio" else f"_{unit}"
+            if pd.notna(m[col]):
+                keys.append((f"{name}_{s.lower()}_{e.lower()}{suffix}", float(m[col]), unit))
+    for s, n in metrics.n_draws.groupby(level="scenario", observed=True).max().items():
+        keys.append((f"n_draws_{s.lower()}_n", int(n), "n"))
+        naive_from = "C" if s == "Cproxy" else s  # §6.4: C-proxy's naive estimate is C's
+        if (naive_from, "R0") in metrics.index and pd.notna(naive := metrics.loc[(naive_from, "R0"), "mean_pp"]):
+            keys.append((f"naive_{s.lower()}_pp", float(naive), "pp"))
+    keys += [(f"score_{e.lower()}_pp", v, "pp") for e, v in result["scores"].items() if np.isfinite(v)]
+    keys.append(("goto_ids", ";".join(e for e in (result["primary"], result["co"]) if e), "id"))
+    return keys
+
+
+__all__ += ["metrics_table", "goto", "metrics_keys"]
 
 # %% [markdown]
 # ## Interaction screen [A2] (spec §4.2) and power [A4] (spec §4.4)
