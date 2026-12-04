@@ -3,7 +3,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from answerkey.toolkit import CANDIDATES, TIE_BAND_PP, goto, metrics_table
+from answerkey import toolkit
+from answerkey.toolkit import CANDIDATES, KEY_UNITS, TIE_BAND_PP, goto, metrics_keys, metrics_table, record_key
 
 Z = 1.959964
 
@@ -366,3 +367,129 @@ def test_unstack_keeps_the_scenario_and_estimator_order():
     draws = pd.concat([rows(s, e, EST, SD) for s in ("B", "A") for e in ("E10", "E2", "R0", "E1")])
     wide = metrics_table(draws).mean_pp.unstack("scenario")
     assert list(wide.index) == ["R0", "E1", "E2", "E10"] and list(wide.columns) == ["A", "B"]
+
+
+def key_draws():
+    """R0, E2 and E8 in A, B and C, and E8 alone in C-proxy. In C the first two rows (R0, E2) lost their last draw,
+    so C's completed draws (the max) are E8's 6, while the first row, the median and the rounded mean give 5."""
+    rng = np.random.default_rng(7)
+    parts = []
+    for s in ("A", "B", "C"):
+        for est, centre in (("R0", 2.0), ("E2", 0.6)):
+            x = centre + rng.normal(0, 0.3, 6)
+            parts.append(rows(s, est, np.r_[x[:5], np.nan] if s == "C" else x))
+        parts.append(rows(s, "E8", 0.45 + rng.normal(0, 0.3, 6), 0.3))
+    parts.append(rows("Cproxy", "E8", 0.9 + rng.normal(0, 0.3, 6), 0.3))
+    return pd.concat(parts)
+
+
+NO_GOTO = dict(primary=None, co=None, fallback=None, scores={})
+
+
+def test_metrics_keys_name_and_value_every_metric():
+    m = metrics_table(key_draws())
+    listed = metrics_keys(m, NO_GOTO)
+    keys = {k: (v, unit) for k, v, unit in listed}
+    assert len(keys) == len(listed)  # no key twice
+    for (s, e), row in m.iterrows():
+        tag = f"{s.lower()}_{e.lower()}"
+        assert keys[f"bias_{tag}_pp"] == (pytest.approx(row.bias_pp, rel=1e-12), "pp")
+        assert keys[f"mcse_bias_{tag}_pp"] == (pytest.approx(row.mcse_bias_pp, rel=1e-12), "pp")
+        assert keys[f"rmse_{tag}_pp"] == (pytest.approx(row.rmse_pp, rel=1e-12), "pp")
+        assert keys[f"pct_bias_removed_{tag}_pct"] == (pytest.approx(row.pct_bias_removed, rel=1e-12, abs=1e-9), "pct")
+        if e == "E8":
+            assert keys[f"cov_{tag}_pct"] == (pytest.approx(row.coverage_pct, rel=1e-12), "pct")
+            assert keys[f"mcse_cov_{tag}_pct"] == (pytest.approx(row.mcse_cov_pct, rel=1e-12), "pct")
+            assert keys[f"seratio_{tag}"] == (pytest.approx(row.se_ratio, rel=1e-12), "ratio")
+            assert keys[f"mcse_seratio_{tag}"] == (pytest.approx(row.mcse_seratio, rel=1e-12), "ratio")
+        else:  # exploration and reference rows have no CI, so no candidate keys
+            assert not {f"cov_{tag}_pct", f"seratio_{tag}", f"mcse_cov_{tag}_pct", f"mcse_seratio_{tag}"} & set(keys)
+
+
+def test_every_metrics_key_has_the_unit_its_suffix_names():
+    result = dict(primary="E8", co=None, fallback=None, scores={"E8": 0.4})
+    keys = metrics_keys(metrics_table(key_draws()), result)
+    assert {k for k, _, _ in keys} >= {"n_draws_a_n", "naive_a_pp", "score_e8_pp", "goto_ids", "seratio_a_e8"}
+    for key, _, unit in keys:
+        assert key == key.lower() and unit in KEY_UNITS
+        expected = next((u for sfx, u in (("_pp", "pp"), ("_pct", "pct"), ("_n", "n")) if key.endswith(sfx)),
+                        "id" if key == "goto_ids" else "ratio")
+        assert unit == expected, key
+
+
+def test_metrics_keys_count_the_completed_draws_and_take_r0s_mean_as_naive():
+    draws = key_draws()
+    keys = {k: v for k, v, _ in metrics_keys(metrics_table(draws), NO_GOTO)}
+    assert {k: keys[k] for k in keys if k.startswith("n_draws_")} == {
+        "n_draws_a_n": 6, "n_draws_b_n": 6, "n_draws_c_n": 6, "n_draws_cproxy_n": 6}  # C: R0 and E2 5, E8 6
+    for s in ("A", "B", "C"):
+        r0 = draws[(draws.scenario == s) & (draws.estimator == "R0")].estimate_pp
+        assert keys[f"naive_{s.lower()}_pp"] == pytest.approx(r0.mean(), rel=1e-12)
+    assert keys["naive_cproxy_pp"] == keys["naive_c_pp"]  # §6.4: C-proxy's naive estimate is C's
+
+
+def test_a_naive_mean_that_cannot_be_computed_is_left_out():
+    draws = key_draws()
+    draws.loc[(draws.scenario == "B") & (draws.estimator == "R0"), "estimate_pp"] = np.nan
+    keys = {k for k, _, _ in metrics_keys(metrics_table(draws), NO_GOTO)}
+    assert "naive_b_pp" not in keys and "naive_a_pp" in keys
+    assert "pct_bias_removed_b_e2_pct" not in keys  # B has no naive mean to compare with
+
+
+@pytest.mark.parametrize("result, ids", [
+    (dict(primary="E9", co="E8", fallback=None), "E9;E8"),
+    (dict(primary="E10", co=None, fallback=None), "E10"),
+    (dict(primary="E9", co=None, fallback="E8"), "E9"),
+    (dict(primary=None, co=None, fallback="E8"), ""),  # nobody passed: the least-bad method is not a go-to
+    (dict(primary=None, co=None, fallback=None), ""),
+])
+def test_goto_ids_lists_the_go_to_primary_first_and_never_the_fallback(result, ids):
+    keys = {k: (v, unit) for k, v, unit in metrics_keys(metrics_table(key_draws()), {**result, "scores": {}})}
+    assert keys["goto_ids"] == (ids, "id")
+
+
+def test_scores_become_keys_unrounded_and_an_unscorable_candidate_is_left_out():
+    scores = {"E1": 0.512345678, "E8": 0.412345678, "E9": 0.391234567, "E10": np.nan}
+    keys = {k: v for k, v, _ in metrics_keys(metrics_table(key_draws()), {**NO_GOTO, "scores": scores})}
+    assert {k: v for k, v in keys.items() if k.startswith("score_")} == {
+        "score_e1_pp": 0.512345678, "score_e8_pp": 0.412345678, "score_e9_pp": 0.391234567}
+
+
+def end_to_end_metrics(shift=None):
+    """The draws of test_end_to_end_from_draws: E9 and E1 pass, E8's intervals are too narrow, E10 is biased."""
+    shift = shift or {"E1": 0.05, "E8": 0.0, "E9": 0.0, "E10": 0.6}
+    rng = np.random.default_rng(1)
+    parts = []
+    for scen in ("A", "B"):
+        for est, se_scale in (("E1", 1.3), ("E8", 0.5), ("E9", 1.3), ("E10", 1.3)):
+            noise = rng.normal(0, 0.2, 50)
+            x = 0.45 + shift[est] + noise - noise.mean()
+            parts.append(rows(scen, est, x, se_scale * x.std(ddof=1)))
+    return metrics_table(pd.concat(parts))
+
+
+def recorded(monkeypatch, tmp_path, metrics):
+    monkeypatch.setattr(toolkit, "results_path", lambda name, dev=None: tmp_path / name)
+    keys = metrics_keys(metrics, goto(metrics))
+    for key, value, unit in keys:
+        record_key(key, value, unit, "test")
+    table = pd.read_csv(tmp_path / "key_numbers.csv").set_index("key")
+    assert len(table) == len(keys)
+    return table
+
+
+def test_metrics_keys_go_through_record_key(monkeypatch, tmp_path):
+    metrics = end_to_end_metrics()
+    table = recorded(monkeypatch, tmp_path, metrics)
+    assert table.loc["goto_ids", "value"] == "E9;E1" and table.loc["goto_ids", "unit"] == "id"
+    assert float(table.loc["n_draws_a_n", "value"]) == 50
+    assert float(table.loc["bias_b_e10_pp", "value"]) == pytest.approx(metrics.loc[("B", "E10"), "bias_pp"], rel=1e-12)
+    for e, score in goto(metrics)["scores"].items():
+        assert float(table.loc[f"score_{e.lower()}_pp", "value"]) == pytest.approx(score, rel=1e-12)
+
+
+def test_with_no_passer_goto_ids_is_recorded_empty(monkeypatch, tmp_path):
+    metrics = end_to_end_metrics({"E1": 0.5, "E8": 0.0, "E9": 0.5, "E10": 0.6})  # E1 and E9 now fail on bias
+    assert goto(metrics)["primary"] is None and goto(metrics)["fallback"] is not None
+    table = recorded(monkeypatch, tmp_path, metrics)
+    assert "goto_ids" in table.index and pd.isna(table.loc["goto_ids", "value"])  # the row exists; "" reads as NaN
