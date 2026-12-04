@@ -919,14 +919,15 @@ def git_hash():
 # %% [markdown]
 # **`unit_inputs`** returns what every estimator of one unit receives: the rows, the adjustment set, the
 # true p and the draw seed. The RCT unit is the 48,899 complete cases, with `FEATURES`, seed 20261208 and the
-# design propensity 2/3 as its true p (spec §6.11, §8).
+# design propensity 2/3 as its true p (spec §6.11, §8). A smoke unit (`d = SMOKE`) takes its rows from
+# `smoke_draw` (section "Smoke test" below), so the smoke test runs through this same `run_unit` (§6.12).
 
 # %%
 def unit_inputs(df, scenario, d):
     if scenario == "RCT":
         data = with_features(complete_cases(df))
         return data, FEATURES, np.full(len(data), 2 / 3), SEED
-    data, p_true, draw_seed = load_draw(df, scenario, d)
+    data, p_true, draw_seed = smoke_draw(df, scenario) if d == SMOKE else load_draw(df, scenario, d)
     return data, ADJUSTMENT_SETS[scenario], p_true, draw_seed
 
 # %% [markdown]
@@ -1180,6 +1181,133 @@ __all__ += ["BENCHMARK_DRAWS", "DIAGNOSTICS_DRAWS", "RUN_LOG", "DRAW_COLUMNS", "
             "UNIT_SCENARIOS", "DEV_DRAWS", "N_UNITS", "VALUE_COLUMNS", "unit_estimators", "benchmark_units",
             "git_hash", "unit_inputs", "run_unit", "complete_units", "write_run_log", "run_benchmark", "load_benchmark",
             "recheck_cache"]
+
+# %% [markdown]
+# ## Smoke test [C8] (spec §6.6, §6.12)
+# Before the production run, one unit per scenario goes through the production code: the smoke test times
+# every estimator, checks every CI path and projects the run's wall time. It also records the nuisance
+# quality once (§6.6). Smoke units are never written to the §12.8 files.
+#
+# **`smoke_draw`** draws the smoke unit of A, B or C from children 150, 151 and 152 of
+# `SeedSequence(20261208).spawn(160)`, with the production sampler. C-proxy reuses child 152's mask and draw
+# seed, as the production C-proxy units reuse C's (§6.4).
+
+# %%
+SMOKE = "smoke"
+SMOKE_CHILDREN = {"A": 150, "B": 151, "C": 152, "Cproxy": 152}
+
+
+def smoke_draw(df, scenario):
+    """(kept rows of with_features(complete_cases(df)), true p of the kept rows, draw_seed) of a smoke unit."""
+    cc = complete_cases(df)
+    p = np.asarray(targeting_p(cc, "C" if scenario == "Cproxy" else scenario), dtype=float)
+    keep, draw_seed = osrct_keep(p, cc.treatment, SMOKE_CHILDREN[scenario])
+    return with_features(cc)[keep].reset_index(drop=True), p[keep], draw_seed
+
+# %% [markdown]
+# **`check_ci_paths`** checks one unit's rows against the CI contract (§6.7): each candidate (E1, E8, E9,
+# E10) has a finite interval around its estimate and a positive SE, and no other estimator has an interval.
+# It returns the problems it finds, an empty list when every path works.
+
+# %%
+def check_ci_paths(rows):
+    problems = []
+    for r in rows:
+        lo, est, hi, se = (float(r[k]) for k in ("ci_lo_pp", "estimate_pp", "ci_hi_pp", "se_pp"))
+        where = f"{r['scenario']}/{r['estimator']}"
+        if r["estimator"] in CANDIDATES:
+            if not (np.isfinite([lo, hi, se]).all() and lo < est < hi and se > 0):
+                problems.append(f"{where}: CI ({lo}, {hi}) and SE {se} around the estimate {est}")
+        elif np.isfinite([lo, hi, se]).any():
+            problems.append(f"{where}: not a candidate but has a CI or SE")
+    return problems
+
+# %% [markdown]
+# **`project_runtime`** is the §6.12 projection of the production run's wall time, in hours:
+# (150 × full-unit time + 50 × C-proxy-unit time) / `n_workers`, where the full-unit time is the mean of the
+# A, B and C smoke units. Over `RUN_BUDGET_H` hours, the §6.12 cuts (CausalForestDML trees 500 → 200, then
+# folds 5 → 3) go to an amendment before the run (§18).
+
+# %%
+RUN_BUDGET_H = 4
+
+
+def project_runtime(unit_seconds, n_workers):
+    """unit_seconds maps 'A', 'B', 'C' and 'Cproxy' to one unit's wall time in seconds."""
+    full = np.mean([unit_seconds[s] for s in SCENARIOS])
+    return (len(SCENARIOS) * N_DRAWS * full + N_DRAWS * unit_seconds["Cproxy"]) / n_workers / 3600
+
+# %% [markdown]
+# **`_timed_smoke_unit`** runs one smoke unit through `run_unit` inside a worker and times the whole unit, so
+# the time includes the shared propensity and the diagnostics, not only the estimators.
+
+# %%
+def _timed_smoke_unit(scenario, estimators, code_hash):
+    start = time.perf_counter()
+    rows, _ = run_unit(scenario, SMOKE, estimators, code_hash)
+    return scenario, rows, time.perf_counter() - start
+
+# %% [markdown]
+# **`smoke_test`** runs the four smoke units in loky worker processes, after setting the thread variables, as
+# `run_benchmark` does (§6.12). Called without `estimators` (the real smoke test), it needs every estimator
+# registered; `estimators` exists for the tests. Every CI path must work. It returns the seconds per
+# estimator and unit, and the projected hours for `n_workers` (default `os.cpu_count() − 1`, as in the
+# production run).
+
+# %%
+def smoke_test(n_workers=None, estimators=None):
+    missing = [e for e in ESTIMATOR_IDS if e not in ESTIMATORS]
+    if missing and estimators is None:
+        raise RuntimeError(f"the smoke test runs every estimator; not registered: {missing}")
+    n_workers = n_workers or max(1, (os.cpu_count() or 2) - 1)
+    for var in THREAD_VARIABLES:
+        os.environ[var] = "1"
+    code_hash = git_hash()
+    tasks = [delayed(_timed_smoke_unit)(s, [e for e in unit_estimators(s) if estimators is None or e in estimators],
+                                        code_hash) for s in UNIT_SCENARIOS]
+    results = Parallel(n_jobs=len(tasks), backend="loky")(tasks)
+    problems = [p for _, rows, _ in results for p in check_ci_paths(rows)]
+    if problems:
+        raise AssertionError("CI paths failed: " + "; ".join(problems))
+    unit_seconds = {s: seconds for s, _, seconds in results}
+    rows = pd.DataFrame([r for _, unit_rows, _ in results for r in unit_rows])
+    times = rows.pivot(index="estimator", columns="scenario", values="runtime_s")
+    times = times.reindex(index=[e for e in ESTIMATOR_IDS if e in times.index], columns=list(UNIT_SCENARIOS))
+    times.loc["other (propensity, diagnostics, data)"] = pd.Series(unit_seconds) - times.sum()
+    times.loc["unit total"] = pd.Series(unit_seconds)
+    hours = project_runtime(unit_seconds, n_workers)
+    print(f"smoke test at {code_hash} on {_machine()}: n_workers = {n_workers}, projected {hours:.2f} h "
+          f"(budget {RUN_BUDGET_H} h){', OVER BUDGET' if hours > RUN_BUDGET_H else ''}")
+    return times, hours
+
+# %% [markdown]
+# **`nuisance_quality`** is the §6.6 recorded check, computed once on smoke child 150 (scenario A): the
+# outcome model's Brier score and log-loss, and the propensity AUC, the first two next to a constant model
+# that predicts the mean. The outcome model is the §6.10 Brier diagnostic's: a cross-fitted `LGBMRegressor`
+# on [X, T], with predictions clipped to [1e-6, 1 − 1e-6]. A regressor can predict below 0 on a 0/1
+# outcome, and log-loss punishes a clipped prediction for a donor hard, so the share of clipped predictions is
+# reported too. The propensity is the shared one.
+
+# %%
+from sklearn.metrics import log_loss
+
+
+def nuisance_quality(df):
+    data, _, draw_seed = smoke_draw(df, "A")
+    X = data[list(ADJUSTMENT_SETS["A"])].to_numpy(dtype=float)
+    T, Y = data["treatment"].to_numpy(), data["gave"].to_numpy(dtype=float)
+    model = LGBMRegressor(**FROZEN, random_state=draw_seed)
+    raw = cross_val_predict(model, np.column_stack([X, T]), Y, cv=make_splitter(draw_seed))
+    y_hat, y_bar = np.clip(raw, 1e-6, 1 - 1e-6), np.full_like(Y, Y.mean())
+    return dict(n_kept=len(data),
+                outcome_brier=float(np.mean((Y - y_hat) ** 2)), outcome_brier_constant=float(np.mean((Y - y_bar) ** 2)),
+                outcome_log_loss=float(log_loss(Y, y_hat)), outcome_log_loss_constant=float(log_loss(Y, y_bar)),
+                outcome_share_clipped=float(np.mean(raw != y_hat)),
+                propensity_auc=float(roc_auc_score(T, shared_propensity(X, T, draw_seed))))
+
+
+__all__ += ["SMOKE", "SMOKE_CHILDREN", "smoke_draw", "check_ci_paths", "RUN_BUDGET_H", "project_runtime",
+            "smoke_test", "nuisance_quality"]
 
 # %% [markdown]
 # ## Metrics and the go-to rule [C10] (spec §6.8, §6.9)
