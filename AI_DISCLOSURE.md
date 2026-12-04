@@ -82,4 +82,30 @@ For each tool, say:
 
 ## Yuta
 
-<!-- To be filled by Yuta. -->
+*Covers my work through 2026-12-03. I will update it before the 12-07 deck freeze.*
+
+- **Tool and version:**
+  - Claude Code 2.1.334 (VS Code extension, macOS), with Claude Opus 5.5 (`claude-opus-5-5`).
+  - I used no AI tool other than Claude.
+- **Used for:**
+  - **Environment setup and troubleshooting** for onboarding (#4):
+    - installing uv;
+    - two local fixes on macOS 14. LightGBM and XGBoost now load scikit-learn's bundled libomp. The venv moved out of the iCloud-managed Desktop, whose File Provider hid the `.pth` files Python 3.12 needs.
+    - Nothing from these fixes is committed.
+  - **Code, tests and text** of my stream C tickets:
+    - the bridge cells in `03_benchmark` (#85, CBR);
+    - the RCT unit-test table and `tests/test_rct_smoke.py` (#86, C6).
+  - **Reviews** of the spec amendments #74 and #81. Claude Code checked each claim against the code and the installed DoWhy 0.14, and drafted the approval text.
+  - **Writing.** Issue comments, pull-request descriptions, my check-in message and this paragraph.
+- **How the output was verified:**
+  - **Numbers.** Each hand computation in the bridge cells is asserted against the library number it rebuilds:
+    - FWL against OLS to 1e-10;
+    - the hand DML θ against `LinearDML` to 1e-12;
+    - the hand AIPW against E8 to 1e-9 pp.
+
+    The section was rerun top to bottom with `RUN_MODE=dev`, and the RCT values quoted in #86 come from running the code.
+  - **Tests and CI.** `uv run pytest -q` and `scripts/check_notebooks.py` pass locally, and CI must pass before a merge. The RCT smoke test checks every registered estimator against the answer key within the tie band.
+  - **API facts.** Statements about DoWhy and EconML behaviour were checked against the installed packages, for example how `LinearDRLearner` clips the propensity.
+  - **Oversight.**
+    - I chose the tickets and approved each step that others see: comments, reviews and pull requests.
+    - The design decisions are the team's and the spec's. Where Claude Code had to choose, it said so in the pull request, for example which draw the bridge cells use.
