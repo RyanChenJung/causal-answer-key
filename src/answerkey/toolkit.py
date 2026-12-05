@@ -183,6 +183,7 @@ FIGSIZE = (13.33, 7.5)
 def set_plot_style():
     import matplotlib.pyplot as plt
 
+    plt.style.use("default")  # importing causalml switches matplotlib to "fivethirtyeight" for the whole session
     plt.rcParams.update({"figure.figsize": FIGSIZE, "figure.dpi": 100, "savefig.dpi": 150,
                          "font.size": 14, "axes.spines.top": False, "axes.spines.right": False})
 
@@ -1480,8 +1481,8 @@ __all__ += ["metrics_table", "goto", "metrics_keys"]
 
 # %% [markdown]
 # ## Scoreboard tables [D4a] (spec §6.5, §6.7, §6.8, §6.13)
-# These functions only arrange and round what `metrics_table` and the draws already hold (spec §13: pp to
-# 2 decimals; percentages to 1 decimal; ratios to 2 decimals). The tables are strings, ready to show; the
+# These functions only arrange and round what `metrics_table` and the draws already hold: pp to 2 decimals
+# (spec §13), and, our choice, percentages to 1 decimal and ratios to 2. The tables are strings, ready to show; the
 # numbers behind them stay in `metrics_table`. An estimator with no rows in the draws gets no row.
 #
 # **`METHODS`** gives each estimator's §6.5 display name, its library and the family that groups it in
@@ -1510,19 +1511,21 @@ METHODS = {  # id: (display name, library, family)
 }
 FAMILIES = ("Reference", "Regression", "Propensity score", "Meta-learners", "Doubly robust and DML")
 NOT_GRADED = ("R0", "R1", "R2", "E5d")
-_ADJ = "8 features (C: 6)"
+_ADJ = "8 features (C: 6; C-proxy: 7)"
 CONFOUNDERS = {"R0": "none", "R1": "none (true p)"}
 SUBGROUPS = {e: _ADJ for e in ("E5", "E5d", "E6", "E7", "E8", "E9", "E10", "E11", "E12")}
 
 # %% [markdown]
-# **`_fmt`** rounds a number for a table and gives an empty string for NaN or NA. **`_get`** reads one
-# `metrics_table` cell, NaN when the (scenario, estimator) row is absent.
+# **`_fmt`** rounds a number for a table and gives an empty string for NaN or NA.
 
 # %%
 def _fmt(x, nd=2):
     return "" if x is None or pd.isna(x) else f"{round(float(x), nd) + 0.0:.{nd}f}"  # + 0.0: no "-0.00"
 
+# %% [markdown]
+# **`_get`** reads one `metrics_table` cell, NaN when the (scenario, estimator) row is absent.
 
+# %%
 def _get(metrics, scenario, est, col):
     return metrics.loc[(scenario, est), col] if (scenario, est) in metrics.index else np.nan
 
@@ -1540,26 +1543,42 @@ def mean_ci(draws):
 # **`cell_status`** says, for each (scenario, estimator) of a `metrics_table`, whether the cell passes and
 # whether it is borderline (spec §6.8, §6.9). A candidate passes on all three criteria (`pass_all`); an
 # exploration row, which has no CI, on its bias alone (`pass_bias`). The reference and E5d rows are "not
-# graded". A cell is borderline when any of its criteria is within 2 MC SEs of its threshold. "n/a" means a
-# criterion could not be computed.
+# graded". "n/a" means a criterion could not be computed.
+#
+# A cell is borderline when its pass/fail could flip within 2 MC SEs (§6.8 marks values; this is our rule
+# for cells): a pass when any of its criteria is borderline, a fail when every criterion it fails is. So a
+# decisive fail stays unmarked even when another of its values sits near a threshold.
 
 # %%
+_CRITERIA = (("pass_bias", "borderline_bias"), ("pass_cov", "borderline_cov"), ("pass_seratio", "borderline_seratio"))
+
+
+def _flag(value):
+    return pd.notna(value) and bool(value)
+
+
 def cell_status(metrics):
     rows = []
     for (s, e), m in metrics.iterrows():
         if e in NOT_GRADED:
             rows.append(dict(scenario=s, estimator=e, status="not graded", borderline=False))
             continue
+        criteria = _CRITERIA if e in CANDIDATES else _CRITERIA[:1]
         flag = m["pass_all"] if e in CANDIDATES else m["pass_bias"]
-        cols = ["borderline_bias", "borderline_cov", "borderline_seratio"] if e in CANDIDATES else ["borderline_bias"]
-        rows.append(dict(scenario=s, estimator=e, status="n/a" if pd.isna(flag) else ("pass" if flag else "fail"),
-                         borderline=any(pd.notna(m[c]) and bool(m[c]) for c in cols)))
+        if pd.isna(flag):
+            status, borderline = "n/a", False
+        elif flag:
+            status, borderline = "pass", any(_flag(m[b]) for _, b in criteria)
+        else:
+            status, borderline = "fail", all(_flag(m[b]) for p, b in criteria if pd.notna(m[p]) and not m[p])
+        rows.append(dict(scenario=s, estimator=e, status=status, borderline=borderline))
     return pd.DataFrame(rows).set_index(["scenario", "estimator"])
 
 # %% [markdown]
 # **`verdict`** is one estimator's pass/fail over scenarios A and B together, the scenarios §6.9 grades:
-# "pass" when both A and B pass, "fail" when either fails, "n/a" when either is missing, with " *" added
-# when a cell in A or B is borderline. Exploration rows carry "(bias only)".
+# "pass" when both A and B pass, "fail" when either fails, "n/a" when either is missing. " *" is added when
+# the verdict could flip, by `cell_status`'s rule: a pass with a borderline cell in A or B, a fail whose
+# failing cells are all borderline. Exploration rows carry "(bias only)".
 
 # %%
 def verdict(status, est):
@@ -1567,12 +1586,14 @@ def verdict(status, est):
         return "not graded"
     cells = [status.loc[(s, est)] if (s, est) in status.index else None for s in ("A", "B")]
     if any(c is None or c.status == "n/a" for c in cells):
-        word = "n/a"
+        word, mark = "n/a", False
+    elif all(c.status == "pass" for c in cells):
+        word, mark = "pass", any(c.borderline for c in cells)
     else:
-        word = "pass" if all(c.status == "pass" for c in cells) else "fail"
+        word, mark = "fail", all(c.borderline for c in cells if c.status == "fail")
     if est not in CANDIDATES:
         word += " (bias only)"
-    return word + (" *" if any(c is not None and c.borderline for c in cells) else "")
+    return word + (" *" if mark else "")
 
 # %% [markdown]
 # **`scoreboard_table`** is the full §6.13 table (notebook and backup slide): the CarPricing columns, then
@@ -1635,7 +1656,7 @@ def goto_table(metrics):
     def pm(value, mcse, flag, nd=2):
         if pd.isna(value):
             return ""
-        text = f"{value:.{nd}f} ± {mcse:.{nd}f}" if pd.notna(mcse) else f"{value:.{nd}f}"
+        text = f"{_fmt(value, nd)} ± {_fmt(mcse, nd)}" if pd.notna(mcse) else _fmt(value, nd)
         return text + (" (borderline)" if pd.notna(flag) and bool(flag) else "")
 
     rows = []
@@ -1706,9 +1727,10 @@ def bias_removed_check(metrics, estimator="E2", claim_pct=90.0, scenarios=("A", 
 
 # %% [markdown]
 # **`scoreboard_keys`** lists the slide-7 numbers for `record_key` (spec §12.6): `ate_<scen>_<id>_pp` for
-# every estimator, `ci_lo_<scen>_<id>_pp` and `ci_hi_<scen>_<id>_pp` for the candidates, and
-# `pct_bias_removed_<scen>_e2_pct` in A and B. Scenario and ID are lowercase (`cproxy` for C-proxy). The
-# bias, RMSE, coverage, SE-ratio and go-to keys of §12.8 are C10's.
+# every estimator and `ci_lo_<scen>_<id>_pp` and `ci_hi_<scen>_<id>_pp` for the candidates. Scenario and ID are
+# lowercase (`cproxy` for C-proxy). The other numbers in the tables have C10's keys (`metrics_keys`): bias,
+# its MC SE, RMSE, coverage, SE ratio, their MC SEs, the §6.9 score and `pct_bias_removed_<scen>_<id>_pct`
+# for every cell, the two E2 values of the ~90% check among them.
 
 # %%
 def scoreboard_keys(draws, truth_pp=TRUTH_PP):
@@ -1717,9 +1739,6 @@ def scoreboard_keys(draws, truth_pp=TRUTH_PP):
     for (s, e), (lo, hi) in ci.iterrows():
         keys += [(f"ci_lo_{s.lower()}_{e.lower()}_pp", float(lo), "pp"),
                  (f"ci_hi_{s.lower()}_{e.lower()}_pp", float(hi), "pp")]
-    for s in ("A", "B"):
-        if pd.notna(v := _get(m, s, "E2", "pct_bias_removed")):
-            keys.append((f"pct_bias_removed_{s.lower()}_e2_pct", float(v), "pct"))
     return keys
 
 

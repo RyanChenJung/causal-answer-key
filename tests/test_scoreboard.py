@@ -3,9 +3,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from answerkey.toolkit import (CANDIDATES, ESTIMATOR_IDS, NOT_GRADED, bias_removed_check, cell_status,
-                               cross_package_table, goto_table, mean_ci, metrics_table, scoreboard_compact,
-                               scoreboard_keys, scoreboard_table, verdict)
+from answerkey.toolkit import (CANDIDATES, ESTIMATOR_IDS, METHODS, bias_removed_check, cell_status,
+                               cross_package_table, goto, goto_table, mean_ci, metrics_keys, metrics_table,
+                               scoreboard_compact, scoreboard_keys, scoreboard_table, verdict)
 
 Z = 1.959964
 TRUTH = 0.45
@@ -76,8 +76,9 @@ def test_cell_status_grades_candidates_on_all_three_criteria_and_others_on_bias(
     st = cell_status(metrics_table(draws, truth_pp=TRUTH))
     assert st.loc[("A", "E8"), "status"] == "fail"  # bias passes, the SE ratio does not
     assert st.loc[("A", "E5"), "status"] == "pass"  # exploration: bias only
-    for e in NOT_GRADED:
+    for e in ("R0", "R1", "R2", "E5d"):  # literal IDs, not the imported constant
         assert st.loc[("A", e), "status"] == "not graded"
+    assert verdict(st, "E5d") == "not graded"
     biased = cell_status(metrics_table(world(bias={("A", "E5"): 0.5}), truth_pp=TRUTH))
     assert biased.loc[("A", "E5"), "status"] == "fail"
 
@@ -160,7 +161,6 @@ def test_scoreboard_keys_are_lowercase_and_match_the_tables():
     assert keys["ate_a_e5d_pp"] == (pytest.approx(TRUTH), "pp")
     assert keys["ate_cproxy_e10_pp"][0] == pytest.approx(TRUTH)
     assert keys["ci_lo_b_e9_pp"][0] == pytest.approx(TRUTH - Z * 0.25)
-    assert keys["pct_bias_removed_a_e2_pct"] == (pytest.approx(90.0), "pct")
     assert "ci_lo_a_e5_pp" not in keys and "ate_cproxy_e5_pp" not in keys
     assert all(k == k.lower() for k in keys)
 
@@ -184,3 +184,136 @@ def test_no_negative_zero_and_c_proxy_only_for_candidates():
     draws = pd.concat([world(bias={("B", "E7"): -0.001}), rows("Cproxy", "E5", TRUTH)], ignore_index=True)
     assert cross_package_table(draws).loc[("B", "E7 vs E11"), "Difference (pp)"] == "0.00"
     assert scoreboard_table(draws, truth_pp=TRUTH).loc["E5", "C-proxy ATE"] == ""
+
+
+def fmt(x, nd=2):
+    return f"{round(x, nd) + 0.0:.{nd}f}"
+
+
+def shift_ci(draws, scenario, est, n_draws, by=5.0):
+    """Moves the CIs of the first n draws of one cell by `by` pp, so they miss the truth; estimates and SEs stay."""
+    hit = (draws.scenario == scenario) & (draws.estimator == est) & (draws.draw < n_draws)
+    draws.loc[hit, ["ci_lo_pp", "ci_hi_pp"]] += by
+    return draws
+
+
+def test_a_decisive_fail_is_not_borderline_even_with_a_borderline_value():
+    draws = world(bias={("A", "E1"): 0.6}, se=0.2)  # bias 0.6 ± 0.03: fails by ~16 MC SEs; SE ratio 1.00 ± 0.10
+    m = metrics_table(draws, truth_pp=TRUTH)
+    assert not m.loc[("A", "E1"), "borderline_bias"] and m.loc[("A", "E1"), "borderline_seratio"]
+    st = cell_status(m)
+    assert st.loc[("A", "E1"), "status"] == "fail" and not st.loc[("A", "E1"), "borderline"]
+    assert verdict(st, "E1") == "fail"
+
+
+def test_a_fail_whose_every_failing_value_is_borderline_is_marked():
+    st = cell_status(metrics_table(world(bias={("A", "E1"): 0.14}), truth_pp=TRUTH))  # 0.14 ± 0.028 vs 0.13
+    assert st.loc[("A", "E1"), "status"] == "fail" and st.loc[("A", "E1"), "borderline"]
+    assert verdict(st, "E1") == "fail *"
+    both = cell_status(metrics_table(world(bias={("A", "E1"): 0.14, ("B", "E1"): 0.6}), truth_pp=TRUTH))
+    assert verdict(both, "E1") == "fail"  # B fails decisively, so the verdict cannot flip
+
+
+def test_a_candidate_is_borderline_on_its_coverage_alone():
+    draws = shift_ci(world(), "A", "E8", 4)
+    m = metrics_table(draws, truth_pp=TRUTH).loc[("A", "E8")]
+    assert m.coverage_pct == pytest.approx(90.0) and m.mcse_cov_pct == pytest.approx(100 * np.sqrt(0.09 / 50))
+    assert m.borderline_cov and not m.borderline_bias and not m.borderline_seratio
+    st = cell_status(metrics_table(draws, truth_pp=TRUTH))
+    assert st.loc[("A", "E8"), "status"] == "pass" and st.loc[("A", "E8"), "borderline"]
+    assert verdict(st, "E8") == "pass *"
+
+
+def test_every_scenario_column_reads_its_own_scenario():
+    bias = {("A", "E8"): 0.1, ("B", "E8"): -0.2, ("C", "E8"): 0.3, ("Cproxy", "E8"): 0.5,
+            ("A", "E6"): 0.05, ("B", "E6"): -0.15, ("C", "E6"): 0.25}
+    draws = world(bias=bias)
+    full, compact = scoreboard_table(draws, truth_pp=TRUTH), scoreboard_compact(draws, truth_pp=TRUTH)
+    for s, b in (("A", 0.1), ("B", -0.2), ("C", 0.3)):
+        lo, hi = fmt(TRUTH + b - Z * 0.25), fmt(TRUTH + b + Z * 0.25)
+        assert full.loc["E8", f"{s} ATE"] == fmt(TRUTH + b)
+        assert full.loc["E8", f"{s} 95% CI"] == f"[{lo}, {hi}]"
+        assert compact.loc["E8", f"ATE in {s}"] == f"{fmt(TRUTH + b)} [{lo}, {hi}]"
+    for s, b in (("A", 0.05), ("B", -0.15), ("C", 0.25)):
+        assert full.loc["E6", f"{s} ATE"] == compact.loc["E6", f"ATE in {s}"] == fmt(TRUTH + b)
+        assert full.loc["E6", f"{s} % bias removed"] == fmt(100 * (1 - abs(b)), 1)
+    assert full.loc["E8", "C-proxy ATE"] == fmt(TRUTH + 0.5)  # C-proxy, not C's 0.75
+
+
+def test_scoreboard_keys_hold_both_bounds_for_every_candidate_and_scenario():
+    bias = {(s, e): 0.01 * (i + 1) * (j + 1) for i, s in enumerate(("A", "B", "C", "Cproxy"))
+            for j, e in enumerate(CANDIDATES)}
+    draws = world(bias=bias)
+    keys = {k: v for k, v, _ in scoreboard_keys(draws, truth_pp=TRUTH)}
+    ci = mean_ci(draws)
+    assert len(ci) == 16
+    for (s, e), (lo, hi) in ci.iterrows():
+        assert keys[f"ci_lo_{s.lower()}_{e.lower()}_pp"] == pytest.approx(lo)
+        assert keys[f"ci_hi_{s.lower()}_{e.lower()}_pp"] == pytest.approx(hi)
+        assert hi - lo == pytest.approx(2 * Z * 0.25) and (lo + hi) / 2 == pytest.approx(TRUTH + bias[(s, e)])
+
+
+def test_every_bias_removed_cell_of_the_full_table_has_a_key():
+    draws = world(bias={("A", "E2"): 0.1, ("B", "E2"): -0.2, ("C", "E8"): 0.3})
+    m = metrics_table(draws, truth_pp=TRUTH)
+    full = scoreboard_table(draws, truth_pp=TRUTH)
+    keys = {k: v for k, v, _ in metrics_keys(m, goto(m))}  # C10 writes them; scoreboard_keys must not repeat them
+    assert not any(k.startswith("pct_") for k, _, _ in scoreboard_keys(draws, truth_pp=TRUTH))
+    for s in ("A", "B", "C"):
+        for e in full.index.drop("Truth"):
+            if cell := full.loc[e, f"{s} % bias removed"]:
+                assert fmt(keys[f"pct_bias_removed_{s.lower()}_{e.lower()}_pct"], 1) == cell
+    assert keys["pct_bias_removed_a_e2_pct"] == pytest.approx(90.0)
+    assert keys["pct_bias_removed_b_e2_pct"] == pytest.approx(80.0)
+
+
+def test_goto_table_fills_every_column_from_its_own_scenario():
+    bias = {("A", "E8"): 0.05, ("B", "E8"): -0.08, ("A", "E9"): -0.003, ("B", "E9"): 0.02}
+    draws = shift_ci(world(bias=bias), "A", "E10", 10)  # E10 fails in A on coverage alone (80%)
+    m = metrics_table(draws, truth_pp=TRUTH)
+    table = goto_table(m)
+    scores = goto(m)["scores"]
+    for e in CANDIDATES:
+        for s in ("A", "B"):
+            r, row = m.loc[(s, e)], table.loc[(e, s)]
+            assert row["Model"] == METHODS[e][0]
+            assert row["Bias (pp)"].startswith(f"{fmt(r.bias_pp)} ± {fmt(r.mcse_bias_pp)}")
+            assert row["RMSE (pp)"] == fmt(r.rmse_pp)
+            assert row["Coverage (%)"].startswith(f"{fmt(r.coverage_pct, 1)} ± {fmt(r.mcse_cov_pct, 1)}")
+            assert row["SE ratio"].startswith(f"{fmt(r.se_ratio)} ± {fmt(r.mcse_seratio)}")
+            assert row["Pass"] == ("pass" if r.pass_all else "fail")
+            assert row["Score (pp)"] == fmt(scores[e])
+    assert table.loc[("E9", "A"), "Bias (pp)"].startswith("0.00 ± ")  # -0.003: no "-0.00"
+    assert table.loc[("E10", "A"), "Pass"] == "fail" and m.loc[("A", "E10"), "pass_bias"]
+    assert table.loc[("E10", "B"), "Pass"] == "pass"
+    assert table.loc[("E8", "A"), "SE ratio"] != table.loc[("E8", "A"), "Bias (pp)"]
+    assert scores["E8"] != scores["E9"]
+
+
+def test_cross_package_mean_absolute_difference_is_not_the_gap_of_the_means():
+    draws = world()
+    hit = (draws.scenario == "A") & (draws.estimator == "E11")
+    draws.loc[hit, "estimate_pp"] += np.where(draws.loc[hit, "draw"] % 2 == 0, 0.1, -0.1)
+    row = cross_package_table(draws).loc[("A", "E7 vs E11")]
+    assert row["Difference (pp)"] == "0.00" and row["Mean |draw difference| (pp)"] == "0.10"
+
+
+def test_the_rct_unit_writes_no_ci_or_scoreboard_key():
+    draws = pd.concat([world(), *(rows("RCT", e, TRUTH, se=0.25 if e in CANDIDATES else None, n=1)
+                                  for e in ESTIMATOR_IDS)], ignore_index=True)
+    assert "RCT" not in mean_ci(draws).index.get_level_values("scenario")
+    assert not any("_rct_" in k for k, _, _ in scoreboard_keys(draws, truth_pp=TRUTH))
+
+
+def test_methods_name_library_and_family_follow_6_5():
+    library = {"R0": "numpy", "R1": "numpy", **{e: "DoWhy" for e in ("R2", "E1", "E2", "E3", "E4")},
+               **{e: "EconML" for e in ("E5", "E5d", "E6", "E7", "E8", "E9", "E10")}, "E11": "CausalML",
+               "E12": "CausalML"}
+    family = {"R0": "Reference", "R1": "Reference", "R2": "Reference", "E1": "Regression",
+              **{e: "Propensity score" for e in ("E2", "E3", "E4")},
+              **{e: "Meta-learners" for e in ("E5", "E5d", "E6", "E7", "E11")},
+              **{e: "Doubly robust and DML" for e in ("E8", "E9", "E10", "E12")}}
+    assert set(METHODS) == set(ESTIMATOR_IDS)
+    assert {e: v[1] for e, v in METHODS.items()} == library
+    assert {e: v[2] for e, v in METHODS.items()} == family
+    assert METHODS["E9"][0] == "EconML-R-LGBM-L (LinearDML)" and METHODS["E2"][0] == "DoWhy-PS-Strat-LR"
