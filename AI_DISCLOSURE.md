@@ -54,8 +54,58 @@ For each tool, say:
 
 ## Hoon
 
-<!-- To be filled by Hoon. -->
+*Covers my work through 2026-12-01. I will update it before the 12-07 deck freeze.*
+
+- **Tool and version:**
+  - Claude Code 2.1.333 (macOS terminal), with Claude Opus 5.5 (`claude-opus-5-5`) for all main work.
+  - Claude Code also ran review and checking agents, each on Claude Opus 5.5.
+  - I used no AI tool other than Claude.
+- **Used for:**
+  - **Code, tests and text** of my stream D and C tickets:
+    - the EconML S, T and X learners (#69, C4a) and the benchmark loop with its run modes, parallel units and resume (#70, C7), each with unit tests;
+    - the red-versus-blue analysis (#71, D1), the ML targeting contrast (#73, D2) and the OSRCT figures and slide-5 numbers (#72, D3);
+    - the deck template and slide outline (#17, D5a).
+  - **Fixes after review.** Claude Code made the changes Ryan asked for on #69 to #73 and resolved the merges between my stacked branches and main.
+  - **Reviews** of my teammates' pull requests: #57, #59 to #64, #74, #76 to #79, #81 and #82. For each, review agents reran the code and recomputed the numbers, and Claude Code drafted the review.
+  - **Writing.** Pull-request descriptions, review replies and issue comments.
+- **How the output was verified:**
+  - **Numbers.** Every notebook section I own was rerun in dev mode, and every number in its text, figures and `key_numbers.csv` comes from that run. Statements that rest on a library's behaviour (DoWhy, EconML, CausalML) were checked against the installed package's source.
+  - **Tests and planted faults.**
+    - The toolkit code in #69 and #70 has unit tests, and CI runs them on every pull request.
+    - For #69 and #70, Claude Code planted faults one at a time and checked that a test failed, then removed each one. Every planted fault turned a test red. The one fault that was not planted, because no test could catch it, is named in the #70 commit message.
+    - #71 to #73 have no unit tests. Their checks are asserts in the notebook, `scripts/check_notebooks.py` and a rerun of each section.
+  - **Reviews of teammates' work.** The review agents recomputed key numbers with their own code and planted faults in the code under review. Claude Code checked each finding it posted against the code before posting.
+  - **Partner review and CI.** Ryan reviewed and reran all five of my pull requests (#69 to #73) before approving, and CI must pass before a merge.
+  - **Oversight.**
+    - I chose to have Claude Code fix the review findings, post my reviews and merge my approved pull requests after CI. It reported each step to me, and I pushed every branch myself.
+    - The design decisions are the team's and the spec's. Where Claude Code had to choose (for example the wording of a caveat), it said so in the pull request.
 
 ## Yuta
 
-<!-- To be filled by Yuta. -->
+*Covers my work through 2026-12-03. I will update it before the 12-07 deck freeze.*
+
+- **Tool and version:**
+  - Claude Code 2.1.334 (VS Code extension, macOS), with Claude Opus 5.5 (`claude-opus-5-5`).
+  - I used no AI tool other than Claude.
+- **Used for:**
+  - **Environment setup and troubleshooting** for onboarding (#4):
+    - installing uv;
+    - two local fixes on macOS 14. LightGBM and XGBoost now load scikit-learn's bundled libomp. The venv moved out of the iCloud-managed Desktop, whose File Provider hid the `.pth` files Python 3.12 needs.
+    - Nothing from these fixes is committed.
+  - **Code, tests and text** of my stream C tickets:
+    - the bridge cells in `03_benchmark` (#85, CBR);
+    - the RCT unit-test table and `tests/test_rct_smoke.py` (#86, C6).
+  - **Reviews** of the spec amendments #74 and #81. Claude Code checked each claim against the code and the installed DoWhy 0.14, and drafted the approval text.
+  - **Writing.** Issue comments, pull-request descriptions, my check-in message and this paragraph.
+- **How the output was verified:**
+  - **Numbers.** Each hand computation in the bridge cells is asserted against the library number it rebuilds:
+    - FWL against OLS to 1e-10;
+    - the hand DML θ against `LinearDML` to 1e-12;
+    - the hand AIPW against E8 to 1e-9 pp.
+
+    The section was rerun top to bottom with `RUN_MODE=dev`, and the RCT values quoted in #86 come from running the code.
+  - **Tests and CI.** `uv run pytest -q` and `scripts/check_notebooks.py` pass locally, and CI must pass before a merge. The RCT smoke test checks every registered estimator against the answer key within the tie band.
+  - **API facts.** Statements about DoWhy and EconML behaviour were checked against the installed packages, for example how `LinearDRLearner` clips the propensity.
+  - **Oversight.**
+    - I chose the tickets and approved each step that others see: comments, reviews and pull requests.
+    - The design decisions are the team's and the spec's. Where Claude Code had to choose, it said so in the pull request, for example which draw the bridge cells use.

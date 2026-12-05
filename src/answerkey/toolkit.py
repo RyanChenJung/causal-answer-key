@@ -652,16 +652,159 @@ def e12_causalml_r(data, adj, draw_seed, *, p_true=None, e_hat=None):
     return ci_row(100 * learner.estimate_ate(X, T, Y, p=e_hat)[0].item())
 
 # %% [markdown]
-# ## Fitted-object helper for refuters and sensitivity [C3] (spec §7)
-# `fit_e1` returns DoWhy's `(model, estimand, estimate)` for E1. Its EconML counterparts, `econml_route`
-# (E8, E9) and `fit_e9`, are in the EconML block above.
+# ## DoWhy estimators and reference rows [C3] (spec §6.5 to §6.7, Appendix B)
+# R0 to R2 and E1 to E4. Every DoWhy model is `CausalModel(data, treatment, outcome, common_causes=adj)`
+# with no `graph=` (a graph would silently change the backdoor set) and is estimated with
+# `target_units='ate'` and `effect_modifiers=[]`. `fit_e1` also serves the refuters (§7).
+#
+# **`_dowhy_fit`** builds a fresh model on a fresh copy of the data for every call. This matters:
+# DoWhy's propensity-score estimators write a `propensity_score` column into the model's data and
+# reuse it if it exists, so sharing one model between methods (or between R2 and E4) would silently
+# reuse the first method's clipped propensity.
+# It also puts the backdoor set back in the order of `adj`. Without a graph, `identify_effect` builds it
+# from a Python `set`, so its order depends on the process's string-hash seed, and the propensity models
+# are fitted on the columns in that order. The last bits of the scores then differ from one process to
+# the next, and E3's one-to-one matching, where tied scores are common, pairs different donors.
+
+# %%
+import statsmodels.api as sm
+from dowhy import CausalModel
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+
+def _dowhy_fit(data, adj, method_name, method_params=None, confidence_intervals=False):
+    """(model, estimand, estimate) from a fresh DoWhy model; the estimate is on the 0-1 outcome scale."""
+    model = CausalModel(data=data[["treatment", "gave", *adj]].copy(), treatment="treatment",
+                        outcome="gave", common_causes=list(adj))
+    estimand = model.identify_effect(proceed_when_unidentifiable=True)
+    for key, cols in estimand.backdoor_variables.items():
+        assert set(cols) == set(adj), (key, cols)
+        estimand.backdoor_variables[key] = list(adj)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="The copy keyword is deprecated")  # DoWhy 0.14 on pandas 3
+        estimate = model.estimate_effect(estimand, method_name=method_name, target_units="ate",
+                                         effect_modifiers=[], method_params=method_params,
+                                         confidence_intervals=confidence_intervals)
+    return model, estimand, estimate
+
+# %% [markdown]
+# **`_ps_model`** is the propensity model for E2 to E4: standardize, then an unpenalized logistic
+# regression (`C=np.inf`; `penalty=None` prints a FutureWarning in scikit-learn 1.9.1). It is correctly
+# specified in scenario A and wrong in B by design (spec §6.6).
+
+# %%
+def _ps_model():
+    return make_pipeline(StandardScaler(), LogisticRegression(C=np.inf, max_iter=2000))
+
+# %% [markdown]
+# **R0, naive difference in means.** The confounded answer every method is trying to beat.
+
+# %%
+@register("R0")
+def r0_naive(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    return ci_row(difference_in_means_pp(data["gave"], data["treatment"])[0])
+
+# %% [markdown]
+# **R1, oracle-p IPW (Hájek).** Inverse-probability weights from the *true* targeting probability, with
+# each arm's weights normalized to sum to one. It is the best any propensity method could do. Without
+# `p_true` (the untargeted RCT) every person has the same probability, which reduces R1 to R0.
+
+# %%
+@register("R1")
+def r1_oracle_ipw(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    T = data["treatment"].to_numpy(dtype=float)
+    Y = data["gave"].to_numpy(dtype=float)
+    p = np.full(len(T), T.mean()) if p_true is None else np.asarray(p_true, dtype=float)
+    w1, w0 = T / p, (1 - T) / (1 - p)
+    return ci_row(100 * ((w1 * Y).sum() / w1.sum() - (w0 * Y).sum() / w0.sum()))
+
+# %% [markdown]
+# **R2, DoWhy default IPW.** Everything left at DoWhy's defaults: `LogisticRegression()`, `ips_weight`
+# and clipping at [0.05, 0.95]. It is exempt from the §6.6 clipping rule by design. In DoWhy 0.14,
+# `ips_weight` is already Hájek for the ATE (each arm's weighted sum is divided by that arm's weight sum),
+# so R2 and E4 differ only in the propensity model and the clipping.
+
+# %%
+@register("R2")
+def r2_dowhy_default_ipw(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    estimate = _dowhy_fit(data, adj, "backdoor.propensity_score_weighting")[2]
+    return ci_row(100 * estimate.value)
+
+# %% [markdown]
+# **`fit_e1`** fits E1 with DoWhy's `backdoor.linear_regression` and returns `(model, estimand, estimate)`
+# for the refuters (§7). `estimate.value` is on the 0-1 scale, and `estimate.get_confidence_intervals()`
+# is DoWhy's default (non-robust) interval, which the notebook shows beside the HC2 interval.
 
 # %%
 def fit_e1(data, adj):
-    raise NotImplementedError("[C3]")
+    return _dowhy_fit(data, adj, "backdoor.linear_regression", confidence_intervals=True)
+
+# %% [markdown]
+# **E1, DoWhy-OLS.** The point estimate comes from DoWhy. The official CI is statsmodels OLS with `HC2`
+# errors on the identical design (a constant, the treatment and the adjustment set); DoWhy's own CI is
+# not heteroskedasticity-robust (spec §6.7).
+
+# %%
+@register("E1")
+def e1_dowhy_ols(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    estimate = fit_e1(data, adj)[2]
+    design = sm.add_constant(data[["treatment", *adj]].astype(float), has_constant="add")
+    fit = sm.OLS(data["gave"].astype(float), design).fit(cov_type="HC2")
+    lo, hi = fit.conf_int(alpha=0.05).loc["treatment"]
+    return ci_row(100 * estimate.value, 100 * lo, 100 * hi)
+
+# %% [markdown]
+# **E2, DoWhy-PS-Strat-LR.** `num_strata=5`, which DoWhy turns into six rank bins (the two end bins are
+# half-width). A bin is dropped when either arm has one or no unit in it (`clipping_threshold=1`). No CI.
+
+# %%
+@register("E2")
+def e2_ps_stratification(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    params = dict(propensity_score_model=_ps_model(), num_strata=5, clipping_threshold=1)
+    estimate = _dowhy_fit(data, adj, "backdoor.propensity_score_stratification", params)[2]
+    return ci_row(100 * estimate.value)
+
+# %% [markdown]
+# **`e2_dropped_strata`** counts the strata E2 drops, from the same fitted propensity and DoWhy's own
+# binning: `round(rank / n * 5)`, which gives up to six labels (the two end bins are half-width). A
+# stratum is dropped when its smaller arm has at most `clipping_threshold=1` unit. It is computed for
+# the notebook, not stored.
+
+# %%
+def e2_dropped_strata(data, adj):
+    """dict(n_strata=..., n_dropped=...) for E2 on these rows."""
+    model = _ps_model().fit(data[list(adj)], data["treatment"])
+    ps = pd.Series(model.predict_proba(data[list(adj)])[:, 1], index=data.index)
+    strata = ((ps.rank(ascending=True) / len(ps)) * 5).round(0)
+    smaller_arm = data["treatment"].groupby(strata).agg(lambda t: min((t == 1).sum(), (t == 0).sum()))
+    return dict(n_strata=int(len(smaller_arm)), n_dropped=int((smaller_arm <= 1).sum()))
+
+# %% [markdown]
+# **E3, DoWhy-PS-Match-LR.** DoWhy's defaults: one nearest neighbour on the propensity, with replacement.
+# No clipping, because matching uses distances. No CI.
+
+# %%
+@register("E3")
+def e3_ps_matching(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    estimate = _dowhy_fit(data, adj, "backdoor.propensity_score_matching",
+                          dict(propensity_score_model=_ps_model()))[2]
+    return ci_row(100 * estimate.value)
+
+# %% [markdown]
+# **E4, DoWhy-PS-IPW-LR.** Hájek (normalized) weights with the propensity clipped to [0.01, 0.99]. No CI.
+
+# %%
+@register("E4")
+def e4_ps_ipw(data, adj, draw_seed, *, p_true=None, e_hat=None):
+    params = dict(propensity_score_model=_ps_model(), weighting_scheme="ips_normalized_weight",
+                  min_ps_score=0.01, max_ps_score=0.99)
+    estimate = _dowhy_fit(data, adj, "backdoor.propensity_score_weighting", params)[2]
+    return ci_row(100 * estimate.value)
 
 
-__all__ += ["fit_e1"]
+__all__ += ["fit_e1", "e2_dropped_strata"]
 
 # %% [markdown]
 # ## Draw-level diagnostics [C7d] (spec §6.10)
@@ -776,14 +919,15 @@ def git_hash():
 # %% [markdown]
 # **`unit_inputs`** returns what every estimator of one unit receives: the rows, the adjustment set, the
 # true p and the draw seed. The RCT unit is the 48,899 complete cases, with `FEATURES`, seed 20261208 and the
-# design propensity 2/3 as its true p (spec §6.11, §8).
+# design propensity 2/3 as its true p (spec §6.11, §8). A smoke unit (`d = SMOKE`) takes its rows from
+# `smoke_draw` (section "Smoke test" below), so the smoke test runs through this same `run_unit` (§6.12).
 
 # %%
 def unit_inputs(df, scenario, d):
     if scenario == "RCT":
         data = with_features(complete_cases(df))
         return data, FEATURES, np.full(len(data), 2 / 3), SEED
-    data, p_true, draw_seed = load_draw(df, scenario, d)
+    data, p_true, draw_seed = smoke_draw(df, scenario) if d == SMOKE else load_draw(df, scenario, d)
     return data, ADJUSTMENT_SETS[scenario], p_true, draw_seed
 
 # %% [markdown]
@@ -1039,12 +1183,139 @@ __all__ += ["BENCHMARK_DRAWS", "DIAGNOSTICS_DRAWS", "RUN_LOG", "DRAW_COLUMNS", "
             "recheck_cache"]
 
 # %% [markdown]
+# ## Smoke test [C8] (spec §6.6, §6.12)
+# Before the production run, one unit per scenario goes through the production code: the smoke test times
+# every estimator, checks every CI path and projects the run's wall time. It also records the nuisance
+# quality once (§6.6). Smoke units are never written to the §12.8 files.
+#
+# **`smoke_draw`** draws the smoke unit of A, B or C from children 150, 151 and 152 of
+# `SeedSequence(20261208).spawn(160)`, with the production sampler. C-proxy reuses child 152's mask and draw
+# seed, as the production C-proxy units reuse C's (§6.4).
+
+# %%
+SMOKE = "smoke"
+SMOKE_CHILDREN = {"A": 150, "B": 151, "C": 152, "Cproxy": 152}
+
+
+def smoke_draw(df, scenario):
+    """(kept rows of with_features(complete_cases(df)), true p of the kept rows, draw_seed) of a smoke unit."""
+    cc = complete_cases(df)
+    p = np.asarray(targeting_p(cc, "C" if scenario == "Cproxy" else scenario), dtype=float)
+    keep, draw_seed = osrct_keep(p, cc.treatment, SMOKE_CHILDREN[scenario])
+    return with_features(cc)[keep].reset_index(drop=True), p[keep], draw_seed
+
+# %% [markdown]
+# **`check_ci_paths`** checks one unit's rows against the CI contract (§6.7): each candidate (E1, E8, E9,
+# E10) has a finite interval around its estimate and a positive SE, and no other estimator has an interval.
+# It returns the problems it finds, an empty list when every path works.
+
+# %%
+def check_ci_paths(rows):
+    problems = []
+    for r in rows:
+        lo, est, hi, se = (float(r[k]) for k in ("ci_lo_pp", "estimate_pp", "ci_hi_pp", "se_pp"))
+        where = f"{r['scenario']}/{r['estimator']}"
+        if r["estimator"] in CANDIDATES:
+            if not (np.isfinite([lo, hi, se]).all() and lo < est < hi and se > 0):
+                problems.append(f"{where}: CI ({lo}, {hi}) and SE {se} around the estimate {est}")
+        elif np.isfinite([lo, hi, se]).any():
+            problems.append(f"{where}: not a candidate but has a CI or SE")
+    return problems
+
+# %% [markdown]
+# **`project_runtime`** is the §6.12 projection of the production run's wall time, in hours:
+# (150 × full-unit time + 50 × C-proxy-unit time) / `n_workers`, where the full-unit time is the mean of the
+# A, B and C smoke units. Over `RUN_BUDGET_H` hours, the §6.12 cuts (CausalForestDML trees 500 → 200, then
+# folds 5 → 3) go to an amendment before the run (§18).
+
+# %%
+RUN_BUDGET_H = 4
+
+
+def project_runtime(unit_seconds, n_workers):
+    """unit_seconds maps 'A', 'B', 'C' and 'Cproxy' to one unit's wall time in seconds."""
+    full = np.mean([unit_seconds[s] for s in SCENARIOS])
+    return (len(SCENARIOS) * N_DRAWS * full + N_DRAWS * unit_seconds["Cproxy"]) / n_workers / 3600
+
+# %% [markdown]
+# **`_timed_smoke_unit`** runs one smoke unit through `run_unit` inside a worker and times the whole unit, so
+# the time includes the shared propensity and the diagnostics, not only the estimators.
+
+# %%
+def _timed_smoke_unit(scenario, estimators, code_hash):
+    start = time.perf_counter()
+    rows, _ = run_unit(scenario, SMOKE, estimators, code_hash)
+    return scenario, rows, time.perf_counter() - start
+
+# %% [markdown]
+# **`smoke_test`** runs the four smoke units in loky worker processes, after setting the thread variables, as
+# `run_benchmark` does (§6.12). Called without `estimators` (the real smoke test), it needs every estimator
+# registered; `estimators` exists for the tests. Every CI path must work. It returns the seconds per
+# estimator and unit, and the projected hours for `n_workers` (default `os.cpu_count() − 1`, as in the
+# production run).
+
+# %%
+def smoke_test(n_workers=None, estimators=None):
+    missing = [e for e in ESTIMATOR_IDS if e not in ESTIMATORS]
+    if missing and estimators is None:
+        raise RuntimeError(f"the smoke test runs every estimator; not registered: {missing}")
+    n_workers = n_workers or max(1, (os.cpu_count() or 2) - 1)
+    for var in THREAD_VARIABLES:
+        os.environ[var] = "1"
+    code_hash = git_hash()
+    tasks = [delayed(_timed_smoke_unit)(s, [e for e in unit_estimators(s) if estimators is None or e in estimators],
+                                        code_hash) for s in UNIT_SCENARIOS]
+    results = Parallel(n_jobs=len(tasks), backend="loky")(tasks)
+    problems = [p for _, rows, _ in results for p in check_ci_paths(rows)]
+    if problems:
+        raise AssertionError("CI paths failed: " + "; ".join(problems))
+    unit_seconds = {s: seconds for s, _, seconds in results}
+    rows = pd.DataFrame([r for _, unit_rows, _ in results for r in unit_rows])
+    times = rows.pivot(index="estimator", columns="scenario", values="runtime_s")
+    times = times.reindex(index=[e for e in ESTIMATOR_IDS if e in times.index], columns=list(UNIT_SCENARIOS))
+    times.loc["other (propensity, diagnostics, data)"] = pd.Series(unit_seconds) - times.sum()
+    times.loc["unit total"] = pd.Series(unit_seconds)
+    hours = project_runtime(unit_seconds, n_workers)
+    print(f"smoke test at {code_hash} on {_machine()}: n_workers = {n_workers}, projected {hours:.2f} h "
+          f"(budget {RUN_BUDGET_H} h){', OVER BUDGET' if hours > RUN_BUDGET_H else ''}")
+    return times, hours
+
+# %% [markdown]
+# **`nuisance_quality`** is the §6.6 recorded check, computed once on smoke child 150 (scenario A): the
+# outcome model's Brier score and log-loss, and the propensity AUC, the first two next to a constant model
+# that predicts the mean. The outcome model is the §6.10 Brier diagnostic's: a cross-fitted `LGBMRegressor`
+# on [X, T], with predictions clipped to [1e-6, 1 − 1e-6]. A regressor can predict below 0 on a 0/1
+# outcome, and log-loss punishes a clipped prediction for a donor hard, so the share of clipped predictions is
+# reported too. The propensity is the shared one.
+
+# %%
+from sklearn.metrics import log_loss
+
+
+def nuisance_quality(df):
+    data, _, draw_seed = smoke_draw(df, "A")
+    X = data[list(ADJUSTMENT_SETS["A"])].to_numpy(dtype=float)
+    T, Y = data["treatment"].to_numpy(), data["gave"].to_numpy(dtype=float)
+    model = LGBMRegressor(**FROZEN, random_state=draw_seed)
+    raw = cross_val_predict(model, np.column_stack([X, T]), Y, cv=make_splitter(draw_seed))
+    y_hat, y_bar = np.clip(raw, 1e-6, 1 - 1e-6), np.full_like(Y, Y.mean())
+    return dict(n_kept=len(data),
+                outcome_brier=float(np.mean((Y - y_hat) ** 2)), outcome_brier_constant=float(np.mean((Y - y_bar) ** 2)),
+                outcome_log_loss=float(log_loss(Y, y_hat)), outcome_log_loss_constant=float(log_loss(Y, y_bar)),
+                outcome_share_clipped=float(np.mean(raw != y_hat)),
+                propensity_auc=float(roc_auc_score(T, shared_propensity(X, T, draw_seed))))
+
+
+__all__ += ["SMOKE", "SMOKE_CHILDREN", "smoke_draw", "check_ci_paths", "RUN_BUDGET_H", "project_runtime",
+            "smoke_test", "nuisance_quality"]
+
+# %% [markdown]
 # ## Metrics and the go-to rule [C10] (spec §6.8, §6.9)
 # `metrics_table` has one row per (scenario, estimator) with mean_pp, bias_pp, sd_pp, rmse_pp,
 # mcse_bias_pp, pct_bias_removed, coverage_pct, mcse_cov_pct, se_ratio, mcse_seratio, ci_width_pp,
 # n_draws, pass_bias, pass_cov, pass_seratio, pass_all and borderline_bias/cov/seratio (pass_* per
 # scenario; candidate-only columns NaN elsewhere). `goto` applies §6.9 and returns
-# dict(primary, co, fallback, scores).
+# dict(primary, co, fallback, scores). `metrics_keys` lists the §12.8 keys they feed.
 
 # %% [markdown]
 # **`_borderline`** is True when a value lies within 2 MC SEs of any of its thresholds (spec §6.8, after
@@ -1168,8 +1439,44 @@ def goto(metrics):
     co = next((e for e in band if e != primary), None)
     return dict(primary=primary, co=co, fallback=None, scores=scores)
 
+# %% [markdown]
+# **`metrics_keys`** lists C10's slide numbers for `record_key` (spec §12.6, §12.8) from a `metrics_table` and
+# its `goto` result. Scenario and ID are lowercase (`cproxy` for C-proxy), and a key whose value is NA is left out.
+# - Every (scenario, estimator): `bias_<scen>_<id>_pp`, its MC SE `mcse_bias_<scen>_<id>_pp`, `rmse_<scen>_<id>_pp`
+#   and `pct_bias_removed_<scen>_<id>_pct`.
+# - The candidates: `cov_<scen>_<id>_pct` and `seratio_<scen>_<id>`, their MC SEs `mcse_cov_<scen>_<id>_pct` and
+#   `mcse_seratio_<scen>_<id>`, and the §6.9 score `score_<id>_pp`.
+# - Every scenario: `n_draws_<scen>_n`, its completed draws, and `naive_<scen>_pp`, R0's mean (C's for C-proxy, §6.4).
+# - `goto_ids`: the go-to IDs, primary first, as `E9;E8`. It is empty when no candidate passes, because the
+#   least-bad fallback is not a go-to (§6.9); an empty value reads back from the CSV as NaN.
+# - The MC SE, `% bias removed` (beyond E2), score and draw-count keys are new (§12.8 allows new keys by PR). The
+#   full-scoreboard and tie-rule backup slides show them.
 
-__all__ += ["metrics_table", "goto"]
+# %%
+_METRIC_KEYS = (("bias", "bias_pp", "pp"), ("mcse_bias", "mcse_bias_pp", "pp"), ("rmse", "rmse_pp", "pp"),
+                ("pct_bias_removed", "pct_bias_removed", "pct"), ("cov", "coverage_pct", "pct"),
+                ("mcse_cov", "mcse_cov_pct", "pct"), ("seratio", "se_ratio", "ratio"),
+                ("mcse_seratio", "mcse_seratio", "ratio"))
+
+
+def metrics_keys(metrics, result):
+    keys = []
+    for (s, e), m in metrics.iterrows():
+        for name, col, unit in _METRIC_KEYS:
+            suffix = "" if unit == "ratio" else f"_{unit}"
+            if pd.notna(m[col]):
+                keys.append((f"{name}_{s.lower()}_{e.lower()}{suffix}", float(m[col]), unit))
+    for s, n in metrics.n_draws.groupby(level="scenario", observed=True).max().items():
+        keys.append((f"n_draws_{s.lower()}_n", int(n), "n"))
+        naive_from = "C" if s == "Cproxy" else s  # §6.4: C-proxy's naive estimate is C's
+        if (naive_from, "R0") in metrics.index and pd.notna(naive := metrics.loc[(naive_from, "R0"), "mean_pp"]):
+            keys.append((f"naive_{s.lower()}_pp", float(naive), "pp"))
+    keys += [(f"score_{e.lower()}_pp", v, "pp") for e, v in result["scores"].items() if np.isfinite(v)]
+    keys.append(("goto_ids", ";".join(e for e in (result["primary"], result["co"]) if e), "id"))
+    return keys
+
+
+__all__ += ["metrics_table", "goto", "metrics_keys"]
 
 # %% [markdown]
 # ## Scoreboard tables [D4a] (spec §6.5, §6.7, §6.8, §6.13)
