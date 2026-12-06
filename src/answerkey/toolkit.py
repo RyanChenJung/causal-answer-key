@@ -183,6 +183,7 @@ FIGSIZE = (13.33, 7.5)
 def set_plot_style():
     import matplotlib.pyplot as plt
 
+    plt.style.use("default")  # importing causalml switches matplotlib to "fivethirtyeight" for the whole session
     plt.rcParams.update({"figure.figsize": FIGSIZE, "figure.dpi": 100, "savefig.dpi": 150,
                          "font.size": 14, "axes.spines.top": False, "axes.spines.right": False})
 
@@ -1477,6 +1478,273 @@ def metrics_keys(metrics, result):
 
 
 __all__ += ["metrics_table", "goto", "metrics_keys"]
+
+# %% [markdown]
+# ## Scoreboard tables [D4a] (spec §6.5, §6.7, §6.8, §6.13)
+# These functions only arrange and round what `metrics_table` and the draws already hold: pp to 2 decimals
+# (spec §13), and, our choice, percentages to 1 decimal and ratios to 2. The tables are strings, ready to show; the
+# numbers behind them stay in `metrics_table`. An estimator with no rows in the draws gets no row.
+#
+# **`METHODS`** gives each estimator's §6.5 display name, its library and the family that groups it in
+# `fig05_scoreboard`. `NOT_GRADED` holds the reference rows and the E5d sensitivity row. `CONFOUNDERS` and
+# `SUBGROUPS` fill the CarPricing columns: the DoWhy rows adjust for the scenario's set with no effect
+# modifiers; the EconML and CausalML rows get the same set as X (spec §6.7), so it is both.
+
+# %%
+METHODS = {  # id: (display name, library, family)
+    "R0": ("Naive difference in means", "numpy", "Reference"),
+    "R1": ("Oracle-p IPW (Hájek, true p)", "numpy", "Reference"),
+    "R2": ("DoWhy default IPW", "DoWhy", "Reference"),
+    "E1": ("DoWhy-OLS", "DoWhy", "Regression"),
+    "E2": ("DoWhy-PS-Strat-LR", "DoWhy", "Propensity score"),
+    "E3": ("DoWhy-PS-Match-LR", "DoWhy", "Propensity score"),
+    "E4": ("DoWhy-PS-IPW-LR", "DoWhy", "Propensity score"),
+    "E5": ("EconML-S-LGBM", "EconML", "Meta-learners"),
+    "E5d": ("EconML-S-LGBM (defaults)", "EconML", "Meta-learners"),
+    "E6": ("EconML-T-LGBM", "EconML", "Meta-learners"),
+    "E7": ("EconML-X-LGBM", "EconML", "Meta-learners"),
+    "E11": ("CausalML-X-LGBM", "CausalML", "Meta-learners"),
+    "E8": ("EconML-DR-LGBM-L", "EconML", "Doubly robust and DML"),
+    "E9": ("EconML-R-LGBM-L (LinearDML)", "EconML", "Doubly robust and DML"),
+    "E10": ("EconML-CF-LGBM (CausalForestDML)", "EconML", "Doubly robust and DML"),
+    "E12": ("CausalML-R-LGBM", "CausalML", "Doubly robust and DML"),
+}
+FAMILIES = ("Reference", "Regression", "Propensity score", "Meta-learners", "Doubly robust and DML")
+NOT_GRADED = ("R0", "R1", "R2", "E5d")
+_ADJ = "8 features (C: 6; C-proxy: 7)"
+CONFOUNDERS = {"R0": "none", "R1": "none (true p)"}
+SUBGROUPS = {e: _ADJ for e in ("E5", "E5d", "E6", "E7", "E8", "E9", "E10", "E11", "E12")}
+
+# %% [markdown]
+# **`_fmt`** rounds a number for a table and gives an empty string for NaN or NA.
+
+# %%
+def _fmt(x, nd=2):
+    return "" if x is None or pd.isna(x) else f"{round(float(x), nd) + 0.0:.{nd}f}"  # + 0.0: no "-0.00"
+
+# %% [markdown]
+# **`_get`** reads one `metrics_table` cell, NaN when the (scenario, estimator) row is absent.
+
+# %%
+def _get(metrics, scenario, est, col):
+    return metrics.loc[(scenario, est), col] if (scenario, est) in metrics.index else np.nan
+
+# %% [markdown]
+# **`mean_ci`** is the mean 95% CI of each candidate in each scenario: the mean lower and upper bounds over
+# the draws that have an estimate and both bounds, the same draws `metrics_table` uses for coverage.
+
+# %%
+def mean_ci(draws):
+    d = draws[(draws.scenario != "RCT") & draws.estimator.isin(CANDIDATES)]
+    d = d.dropna(subset=["estimate_pp", "ci_lo_pp", "ci_hi_pp"])
+    return d.groupby(["scenario", "estimator"])[["ci_lo_pp", "ci_hi_pp"]].mean()
+
+# %% [markdown]
+# **`cell_status`** says, for each (scenario, estimator) of a `metrics_table`, whether the cell passes and
+# whether it is borderline (spec §6.8, §6.9). A candidate passes on all three criteria (`pass_all`); an
+# exploration row, which has no CI, on its bias alone (`pass_bias`). The reference and E5d rows are "not
+# graded". "n/a" means a criterion could not be computed.
+#
+# A cell is borderline when its pass/fail could flip within 2 MC SEs (§6.8 marks values; this is our rule
+# for cells): a pass when any of its criteria is borderline, a fail when every criterion it fails is. So a
+# decisive fail stays unmarked even when another of its values sits near a threshold.
+
+# %%
+_CRITERIA = (("pass_bias", "borderline_bias"), ("pass_cov", "borderline_cov"), ("pass_seratio", "borderline_seratio"))
+
+
+def _flag(value):
+    return pd.notna(value) and bool(value)
+
+
+def cell_status(metrics):
+    rows = []
+    for (s, e), m in metrics.iterrows():
+        if e in NOT_GRADED:
+            rows.append(dict(scenario=s, estimator=e, status="not graded", borderline=False))
+            continue
+        criteria = _CRITERIA if e in CANDIDATES else _CRITERIA[:1]
+        flag = m["pass_all"] if e in CANDIDATES else m["pass_bias"]
+        if pd.isna(flag):
+            status, borderline = "n/a", False
+        elif flag:
+            status, borderline = "pass", any(_flag(m[b]) for _, b in criteria)
+        else:
+            status, borderline = "fail", all(_flag(m[b]) for p, b in criteria if pd.notna(m[p]) and not m[p])
+        rows.append(dict(scenario=s, estimator=e, status=status, borderline=borderline))
+    return pd.DataFrame(rows).set_index(["scenario", "estimator"])
+
+# %% [markdown]
+# **`verdict`** is one estimator's pass/fail over scenarios A and B together, the scenarios §6.9 grades:
+# "pass" when both A and B pass, "fail" when either fails, "n/a" when either is missing. " *" is added when
+# the verdict could flip, by `cell_status`'s rule: a pass with a borderline cell in A or B, a fail whose
+# failing cells are all borderline. Exploration rows carry "(bias only)".
+
+# %%
+def verdict(status, est):
+    if est in NOT_GRADED:
+        return "not graded"
+    cells = [status.loc[(s, est)] if (s, est) in status.index else None for s in ("A", "B")]
+    if any(c is None or c.status == "n/a" for c in cells):
+        word, mark = "n/a", False
+    elif all(c.status == "pass" for c in cells):
+        word, mark = "pass", any(c.borderline for c in cells)
+    else:
+        word, mark = "fail", all(c.borderline for c in cells if c.status == "fail")
+    if est not in CANDIDATES:
+        word += " (bias only)"
+    return word + (" *" if mark else "")
+
+# %% [markdown]
+# **`scoreboard_table`** is the full §6.13 table (notebook and backup slide): the CarPricing columns, then
+# for A, B and C the mean ATE, the mean 95% CI (candidates), raw coverage, SE ratio and `% bias removed`,
+# then the C-proxy mean ATE (candidates). The Truth row and the reference rows sit on top.
+
+# %%
+SCOREBOARD_STATS = ("ATE", "95% CI", "coverage %", "SE ratio", "% bias removed")
+
+
+def scoreboard_table(draws, truth_pp=TRUTH_PP):
+    m, ci = metrics_table(draws, truth_pp), mean_ci(draws)
+    present = set(m.index.get_level_values("estimator"))
+    truth = dict(Model="Truth (the experiment)", Library="numpy", Response="gave", Treatment="treatment",
+                 Confounders="none (randomized)", Subgroups="none")
+    truth.update({f"{s} ATE": _fmt(truth_pp) for s in ("A", "B", "C")}, **{"C-proxy ATE": _fmt(truth_pp)})
+    rows = {"Truth": truth}
+    for e in [e for e in ESTIMATOR_IDS if e in present]:
+        name, library, _ = METHODS[e]
+        row = dict(Model=name, Library=library, Response="gave", Treatment="treatment",
+                   Confounders=CONFOUNDERS.get(e, _ADJ), Subgroups=SUBGROUPS.get(e, "none"))
+        for s in ("A", "B", "C"):
+            lo, hi = (ci.loc[(s, e)] if (s, e) in ci.index else (np.nan, np.nan))
+            row.update({f"{s} ATE": _fmt(_get(m, s, e, "mean_pp")),
+                        f"{s} 95% CI": f"[{_fmt(lo)}, {_fmt(hi)}]" if pd.notna(lo) else "",
+                        f"{s} coverage %": _fmt(_get(m, s, e, "coverage_pct"), 1),
+                        f"{s} SE ratio": _fmt(_get(m, s, e, "se_ratio")),
+                        f"{s} % bias removed": _fmt(_get(m, s, e, "pct_bias_removed"), 1)})
+        row["C-proxy ATE"] = _fmt(_get(m, "Cproxy", e, "mean_pp")) if e in CPROXY_ESTIMATORS else ""
+        rows[e] = row
+    columns = [*truth][:6] + [f"{s} {c}" for s in ("A", "B", "C") for c in SCOREBOARD_STATS] + ["C-proxy ATE"]
+    return pd.DataFrame.from_dict(rows, orient="index")[columns].rename_axis("id").fillna("")
+
+# %% [markdown]
+# **`scoreboard_compact`** is the slide-7 version (spec §6.13): Model | Library | ATE in A, B and C (with
+# the mean CI for candidates) | pass/fail over A and B (`verdict`). The response, treatment and
+# confounders go in the slide subtitle, so they are left out here.
+
+# %%
+def scoreboard_compact(draws, truth_pp=TRUTH_PP):
+    full = scoreboard_table(draws, truth_pp)
+    status = cell_status(metrics_table(draws, truth_pp))
+    out = full[["Model", "Library"]].copy()
+    for s in ("A", "B", "C"):
+        ci = full.get(f"{s} 95% CI", pd.Series("", index=full.index)).fillna("")
+        out[f"ATE in {s}"] = (full[f"{s} ATE"] + " " + ci).str.strip()
+    out["pass/fail"] = [("" if e == "Truth" else verdict(status, e)) for e in full.index]
+    return out
+
+# %% [markdown]
+# **`goto_table`** is the §6.13 go-to table: for each candidate in A and B, the bias ± MC SE, RMSE, raw
+# coverage ± MC SE, SE ratio ± MC SE, pass/fail and the §6.9 score, with "(borderline)" after a borderline
+# value. The last column names the candidate's role from `goto`: primary, co-go-to or least bad.
+
+# %%
+def goto_table(metrics):
+    result = goto(metrics)
+    role = {result["primary"]: "primary", result["co"]: "co-go-to", result["fallback"]: "least bad (none passed)"}
+
+    def pm(value, mcse, flag, nd=2):
+        if pd.isna(value):
+            return ""
+        text = f"{_fmt(value, nd)} ± {_fmt(mcse, nd)}" if pd.notna(mcse) else _fmt(value, nd)
+        return text + (" (borderline)" if pd.notna(flag) and bool(flag) else "")
+
+    rows = []
+    for e in result["scores"]:
+        for s in ("A", "B"):
+            m = metrics.loc[(s, e)]
+            rows.append({"id": e, "scenario": s, "Model": METHODS[e][0],
+                         "Bias (pp)": pm(m.bias_pp, m.mcse_bias_pp, m.borderline_bias),
+                         "RMSE (pp)": _fmt(m.rmse_pp),
+                         "Coverage (%)": pm(m.coverage_pct, m.mcse_cov_pct, m.borderline_cov, 1),
+                         "SE ratio": pm(m.se_ratio, m.mcse_seratio, m.borderline_seratio),
+                         "Pass": "n/a" if pd.isna(m.pass_all) else ("pass" if m.pass_all else "fail"),
+                         "Score (pp)": _fmt(result["scores"][e]), "Go-to": role.get(e, "")})
+    return pd.DataFrame(rows).set_index(["id", "scenario"])
+
+# %% [markdown]
+# **`cross_package_table`** compares the EconML and CausalML versions of the same learner (spec §6.5),
+# descriptively: E7 versus E11 (X-learners) and E9 versus E12 (R-learners), per scenario, on the draws where
+# both have an estimate. Columns: the two means, their difference (EconML minus CausalML) and the mean
+# absolute per-draw difference, all in pp, plus what differs between the two calls (spec §6.6).
+
+# %%
+CROSS_PACKAGE_PAIRS = {
+    ("E7", "E11"): "propensity: EconML fits it in-sample, CausalML gets the shared cross-fitted one",
+    ("E9", "E12"): "final stage: linear CATE (EconML) vs LightGBM CATE (CausalML); outcome folds: shared "
+                   "StratifiedKFold vs CausalML's own KFold",
+}
+
+
+def cross_package_table(draws):
+    d = draws[draws.scenario.isin(["A", "B", "C"])]
+    wide = d.pivot_table(index=["scenario", "draw"], columns="estimator", values="estimate_pp", aggfunc="first")
+    rows = []
+    for s in [s for s in ("A", "B", "C") if s in wide.index.get_level_values("scenario")]:
+        w = wide.loc[s]
+        for (econml, causalml), differs in CROSS_PACKAGE_PAIRS.items():
+            if econml not in w or causalml not in w:
+                continue
+            pair = w[[econml, causalml]].dropna()
+            gap = pair[econml] - pair[causalml]
+            rows.append({"scenario": s, "pair": f"{econml} vs {causalml}", "draws": len(pair),
+                         "EconML mean (pp)": _fmt(pair[econml].mean()),
+                         "CausalML mean (pp)": _fmt(pair[causalml].mean()),
+                         "Difference (pp)": _fmt(gap.mean()), "Mean |draw difference| (pp)": _fmt(gap.abs().mean()),
+                         "What differs": differs})
+    return pd.DataFrame(rows).set_index(["scenario", "pair"]) if rows else pd.DataFrame()
+
+# %% [markdown]
+# **`bias_removed_check`** tests the course's claim that quintile stratification removes about 90% of the
+# bias (spec §6.8), from E2's `% bias removed` in A and B. Its MC SE is 100 × MC SE of the bias / |naive
+# bias| (the naive mean's own MC error is left out). The claim is "consistent" when the value is within
+# 2 MC SEs of 90%, and otherwise "below" or "above".
+
+# %%
+def bias_removed_check(metrics, estimator="E2", claim_pct=90.0, scenarios=("A", "B")):
+    rows = []
+    for s in scenarios:
+        pct = _get(metrics, s, estimator, "pct_bias_removed")
+        mcse = 100 * _get(metrics, s, estimator, "mcse_bias_pp") / abs(_get(metrics, s, "R0", "bias_pp"))
+        if not (np.isfinite(pct) and np.isfinite(mcse)):
+            word = "n/a"
+        elif abs(pct - claim_pct) <= 2 * mcse:
+            word = "consistent"
+        else:
+            word = "below" if pct < claim_pct else "above"
+        rows.append(dict(scenario=s, pct_bias_removed=pct, mcse_pct=mcse, verdict=word))
+    return pd.DataFrame(rows).set_index("scenario")
+
+# %% [markdown]
+# **`scoreboard_keys`** lists the slide-7 numbers for `record_key` (spec §12.6): `ate_<scen>_<id>_pp` for
+# every estimator and `ci_lo_<scen>_<id>_pp` and `ci_hi_<scen>_<id>_pp` for the candidates. Scenario and ID are
+# lowercase (`cproxy` for C-proxy). The other numbers in the tables have C10's keys (`metrics_keys`): bias,
+# its MC SE, RMSE, coverage, SE ratio, their MC SEs, the §6.9 score and `pct_bias_removed_<scen>_<id>_pct`
+# for every cell, the two E2 values of the ~90% check among them.
+
+# %%
+def scoreboard_keys(draws, truth_pp=TRUTH_PP):
+    m, ci = metrics_table(draws, truth_pp), mean_ci(draws)
+    keys = [(f"ate_{s.lower()}_{e.lower()}_pp", float(v), "pp") for (s, e), v in m.mean_pp.items() if pd.notna(v)]
+    for (s, e), (lo, hi) in ci.iterrows():
+        keys += [(f"ci_lo_{s.lower()}_{e.lower()}_pp", float(lo), "pp"),
+                 (f"ci_hi_{s.lower()}_{e.lower()}_pp", float(hi), "pp")]
+    return keys
+
+
+__all__ += ["METHODS", "FAMILIES", "NOT_GRADED", "CONFOUNDERS", "SUBGROUPS", "CROSS_PACKAGE_PAIRS", "SCOREBOARD_STATS",
+            "mean_ci", "cell_status", "verdict", "scoreboard_table", "scoreboard_compact", "goto_table",
+            "cross_package_table", "bias_removed_check", "scoreboard_keys"]
 
 # %% [markdown]
 # ## Interaction screen [A2] (spec §4.2) and power [A4] (spec §4.4)
