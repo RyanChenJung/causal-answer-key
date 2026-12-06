@@ -1747,6 +1747,85 @@ __all__ += ["METHODS", "FAMILIES", "NOT_GRADED", "CONFOUNDERS", "SUBGROUPS", "CR
             "cross_package_table", "bias_removed_check", "scoreboard_keys"]
 
 # %% [markdown]
+# ## Failure annotations [D4b] (spec §6.3, §6.13)
+# Each failing cell is labelled with the Week 7 breakdown item its scenario stresses: §6.3's course failure
+# names [W6, W7]. The labels come from the design; which cells fail, and on what, comes from the draws.
+# `BREAKDOWN` holds the labels; C-proxy shares C's, since keeping `dormant` only coarsens the hidden variable.
+
+# %%
+BREAKDOWN = {
+    "A": "positivity; propensity score sensitivity",
+    "B": "model misspecification; realizability (\"incorrect functional form\")",
+    "C": "unmeasured confounding; conditional exchangeability (\"wrong set of variables\")",
+    "Cproxy": "unmeasured confounding, with a coarse proxy (\"wrong set of variables\")",
+}
+
+# %% [markdown]
+# **`failure_annotations`** lists every graded cell that fails (`cell_status`), with the criteria it fails,
+# their values and its scenario's breakdown item. Bias is in pp against the ±`TIE_BAND_PP` band, coverage in %
+# against 90%, the SE ratio against [0.9, 1.6] (§6.9).
+
+# %%
+def _what_failed(m):
+    out = []
+    if pd.notna(m.pass_bias) and not m.pass_bias:
+        out.append(f"bias {m.bias_pp:+.2f} pp")
+    if pd.notna(m.pass_cov) and not m.pass_cov:
+        out.append(f"coverage {m.coverage_pct:.0f}%")
+    if pd.notna(m.pass_seratio) and not m.pass_seratio:
+        out.append(f"SE ratio {m.se_ratio:.2f}")
+    return "; ".join(out)
+
+
+def failure_annotations(metrics):
+    status = cell_status(metrics)
+    rows = [{"scenario": s, "id": e, "Model": METHODS[e][0], "What failed": _what_failed(metrics.loc[(s, e)]),
+             "Week 7 breakdown item": BREAKDOWN.get(s, "")}
+            for (s, e), st in status.iterrows() if st.status == "fail"]
+    columns = ["scenario", "id", "Model", "What failed", "Week 7 breakdown item"]
+    return pd.DataFrame(rows, columns=columns).set_index(["scenario", "id"])
+
+# %% [markdown]
+# **`failure_summary`** writes one sentence per scenario from the same cells: how many graded methods fail and
+# on what, the range of the failing biases, and, for C-proxy, how much of C's bias the proxy removes.
+
+# %%
+def _range(values, nd=2, sign="+"):
+    lo, hi = values.idxmin(), values.idxmax()
+    return f"{values[lo]:{sign}.{nd}f} pp ({lo}) to {values[hi]:{sign}.{nd}f} pp ({hi})"
+
+
+def failure_summary(metrics):
+    status, lines = cell_status(metrics), []
+    for s in [s for s in ("A", "B", "C", "Cproxy") if s in metrics.index.get_level_values("scenario")]:
+        st = status.xs(s, level="scenario")
+        graded = st[st.status.isin(["pass", "fail"])]
+        failed = graded.index[graded.status == "fail"].tolist()
+        name = "C-proxy" if s == "Cproxy" else s
+        label = BREAKDOWN[s].split(";")[0].split(",")[0]
+        if not failed:
+            worst = metrics.xs(s, level="scenario").loc[graded.index, "bias_pp"].abs()
+            lines.append(f"{name} ({label}): all {len(graded)} graded methods pass; the largest |bias| is "
+                         f"{worst.max():.2f} pp ({worst.idxmax()}), inside the ±{TIE_BAND_PP:.2f} pp band.")
+            continue
+        m = metrics.xs(s, level="scenario").loc[failed]
+        on_bias = int((~m.pass_bias.astype(bool)).sum())
+        how = "all on bias" if on_bias == len(failed) else f"{on_bias} of them on bias"
+        text = f"{name} ({label}): {len(failed)} of {len(graded)} graded methods fail, {how}, from {_range(m.bias_pp)}"
+        cov = m.coverage_pct.dropna()
+        if len(cov):
+            text += f"; their 95% CIs cover the truth in {cov.min():.0f}% to {cov.max():.0f}% of draws"
+        if s == "Cproxy" and "C" in metrics.index.get_level_values("scenario"):
+            c_bias = metrics.xs("C", level="scenario").loc[failed, "bias_pp"]
+            text += (f". Keeping `dormant` removes {100 * (1 - m.bias_pp.abs() / c_bias.abs()).min():.0f}% to "
+                     f"{100 * (1 - m.bias_pp.abs() / c_bias.abs()).max():.0f}% of C's bias, not all of it")
+        lines.append(text + ".")
+    return lines
+
+
+__all__ += ["BREAKDOWN", "failure_annotations", "failure_summary"]
+
+# %% [markdown]
 # ## Interaction screen [A2] (spec §4.2) and power [A4] (spec §4.4)
 # Shared with §8: `interaction_screen` returns the step-1 table and the joint HC2 F-test p-value;
 # `mde_pp` and `n_per_arm` are the hand power formulas.

@@ -3,8 +3,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from answerkey.toolkit import (CANDIDATES, ESTIMATOR_IDS, METHODS, bias_removed_check, cell_status,
-                               cross_package_table, goto, goto_table, mean_ci, metrics_keys, metrics_table,
+from answerkey.toolkit import (BREAKDOWN, CANDIDATES, ESTIMATOR_IDS, METHODS, bias_removed_check, cell_status,
+                               cross_package_table, failure_annotations, failure_summary, goto, goto_table, mean_ci, metrics_keys, metrics_table,
                                scoreboard_compact, scoreboard_keys, scoreboard_table, verdict)
 
 Z = 1.959964
@@ -317,3 +317,46 @@ def test_methods_name_library_and_family_follow_6_5():
     assert {e: v[1] for e, v in METHODS.items()} == library
     assert {e: v[2] for e, v in METHODS.items()} == family
     assert METHODS["E9"][0] == "EconML-R-LGBM-L (LinearDML)" and METHODS["E2"][0] == "DoWhy-PS-Strat-LR"
+
+
+GRADED = [e for e in ESTIMATOR_IDS if e not in ("R0", "R1", "R2", "E5d")]
+
+
+def test_failure_annotations_list_every_failing_graded_cell_with_its_breakdown_item():
+    bias = {("C", e): 0.6 for e in ESTIMATOR_IDS if e != "R0"} | {("Cproxy", e): 0.3 for e in CANDIDATES}
+    table = failure_annotations(metrics_table(world(bias=bias), truth_pp=TRUTH))
+    assert list(table.index) == [("C", e) for e in GRADED] + [("Cproxy", e) for e in CANDIDATES]
+    assert table.loc[("C", "E5"), "What failed"] == "bias +0.60 pp"  # exploration: bias only
+    assert table.loc[("C", "E9"), "What failed"].startswith("bias +0.60 pp; coverage ")
+    assert table.loc[("C", "E9"), "Model"] == "EconML-R-LGBM-L (LinearDML)"
+    assert set(table.xs("C").iloc[:, -1]) == {BREAKDOWN["C"]} and "unmeasured confounding" in BREAKDOWN["C"]
+    assert set(table.xs("Cproxy").iloc[:, -1]) == {BREAKDOWN["Cproxy"]}
+
+
+def test_failure_annotations_name_coverage_and_se_ratio_failures():
+    cov = failure_annotations(metrics_table(shift_ci(world(), "A", "E8", 15), truth_pp=TRUTH))
+    assert list(cov.index) == [("A", "E8")]
+    assert cov.loc[("A", "E8"), "What failed"] == "coverage 70%"
+    assert "positivity" in cov.loc[("A", "E8"), "Week 7 breakdown item"]
+    narrow = failure_annotations(metrics_table(world(se=0.1), truth_pp=TRUTH))  # SE ratio 0.50 everywhere
+    assert narrow.loc[("B", "E1"), "What failed"] == "coverage 66%; SE ratio 0.50"
+    assert "misspecification" in narrow.loc[("B", "E1"), "Week 7 breakdown item"]
+    assert failure_annotations(metrics_table(world(), truth_pp=TRUTH)).empty
+
+
+def test_failure_summary_is_written_from_the_cells():
+    bias = {("C", e): 0.6 for e in ESTIMATOR_IDS if e != "R0"} | {("C", "E9"): 0.8, ("A", "E2"): 0.1}
+    bias |= {("Cproxy", e): 0.3 for e in CANDIDATES} | {("Cproxy", "E9"): 0.2}
+    a, b, c, cproxy = failure_summary(metrics_table(world(bias=bias), truth_pp=TRUTH))
+    assert a == "A (positivity): all 12 graded methods pass; the largest |bias| is 0.10 pp (E2), inside the ±0.13 pp band."
+    assert b.startswith("B (model misspecification): all 12 graded methods pass")
+    assert c.startswith("C (unmeasured confounding): 12 of 12 graded methods fail, all on bias, from +0.60 pp (E1) to "
+                        "+0.80 pp (E9)")
+    assert cproxy.startswith("C-proxy (unmeasured confounding): 4 of 4 graded methods fail")
+    assert "removes 50% to 75% of C's bias" in cproxy  # E1: 0.3 of 0.6 left; E9: 0.2 of 0.8
+
+
+def test_failure_summary_says_when_a_failure_is_not_on_bias():
+    a = failure_summary(metrics_table(shift_ci(world(), "A", "E8", 15), truth_pp=TRUTH))[0]
+    assert a.startswith("A (positivity): 1 of 12 graded methods fail, 0 of them on bias")
+    assert a.endswith("in 70% to 70% of draws.")
