@@ -1547,14 +1547,11 @@ def mean_ci(draws):
 #
 # A cell is borderline when its pass/fail could flip within 2 MC SEs (§6.8 marks values; this is our rule
 # for cells): a pass when any of its criteria is borderline, a fail when every criterion it fails is. So a
-# decisive fail stays unmarked even when another of its values sits near a threshold.
+# decisive fail stays unmarked even when another of its values sits near a threshold. `_CRITERIA` pairs each
+# criterion's pass flag with its borderline flag; an exploration row uses the first pair, bias, alone.
 
 # %%
 _CRITERIA = (("pass_bias", "borderline_bias"), ("pass_cov", "borderline_cov"), ("pass_seratio", "borderline_seratio"))
-
-
-def _flag(value):
-    return pd.notna(value) and bool(value)
 
 
 def cell_status(metrics):
@@ -1568,9 +1565,10 @@ def cell_status(metrics):
         if pd.isna(flag):
             status, borderline = "n/a", False
         elif flag:
-            status, borderline = "pass", any(_flag(m[b]) for _, b in criteria)
+            status, borderline = "pass", any(pd.notna(m[b]) and bool(m[b]) for _, b in criteria)
         else:
-            status, borderline = "fail", all(_flag(m[b]) for p, b in criteria if pd.notna(m[p]) and not m[p])
+            status, borderline = "fail", all(pd.notna(m[b]) and bool(m[b]) for p, b in criteria
+                                            if pd.notna(m[p]) and not m[p])
         rows.append(dict(scenario=s, estimator=e, status=status, borderline=borderline))
     return pd.DataFrame(rows).set_index(["scenario", "estimator"])
 
@@ -1763,10 +1761,11 @@ BREAKDOWN = {
 # %% [markdown]
 # **`failure_annotations`** lists every graded cell that fails (`cell_status`), with the criteria it fails,
 # their values and its scenario's breakdown item. Bias is in pp against the ±`TIE_BAND_PP` band, coverage in %
-# against 90%, the SE ratio against [0.9, 1.6] (§6.9).
+# against 90%, the SE ratio against [0.9, 1.6] (§6.9). " (borderline)" is added when the fail could flip within
+# 2 MC SEs (`cell_status`). `_what_failed` writes one cell's entry.
 
 # %%
-def _what_failed(m):
+def _what_failed(m, borderline=False):
     out = []
     if pd.notna(m.pass_bias) and not m.pass_bias:
         out.append(f"bias {m.bias_pp:+.2f} pp")
@@ -1774,20 +1773,47 @@ def _what_failed(m):
         out.append(f"coverage {m.coverage_pct:.0f}%")
     if pd.notna(m.pass_seratio) and not m.pass_seratio:
         out.append(f"SE ratio {m.se_ratio:.2f}")
-    return "; ".join(out)
+    return "; ".join(out) + (" (borderline)" if borderline and out else "")
 
 
+# %%
 def failure_annotations(metrics):
     status = cell_status(metrics)
-    rows = [{"scenario": s, "id": e, "Model": METHODS[e][0], "What failed": _what_failed(metrics.loc[(s, e)]),
+    rows = [{"scenario": s, "id": e, "Model": METHODS[e][0],
+             "What failed": _what_failed(metrics.loc[(s, e)], st.borderline),
              "Week 7 breakdown item": BREAKDOWN.get(s, "")}
             for (s, e), st in status.iterrows() if st.status == "fail"]
     columns = ["scenario", "id", "Model", "What failed", "Week 7 breakdown item"]
     return pd.DataFrame(rows, columns=columns).set_index(["scenario", "id"])
 
 # %% [markdown]
+# **`cproxy_bias_removed`** is the share of C's bias that keeping `dormant` removes, for each estimator that fails
+# on bias in C and has a C-proxy cell: 100 × (1 − |C-proxy bias| / |C bias|). Where C's bias is inside the band
+# there is no bias to remove, so no value is given. It is not `pct_bias_removed`, which is
+# measured against the naive estimate. `failure_keys` records it for `record_key` (spec §12.6) as
+# `pct_c_bias_removed_cproxy_<id>_pct`, so the slide-8 and slide-9 sentence has a key.
+
+# %%
+def cproxy_bias_removed(metrics):
+    scenarios = set(metrics.index.get_level_values("scenario"))
+    if not {"C", "Cproxy"} <= scenarios:
+        return pd.Series(dtype=float)
+    c, p = metrics.xs("C", level="scenario"), metrics.xs("Cproxy", level="scenario").bias_pp
+    failed = c.index[c.pass_bias.notna() & ~c.pass_bias.astype(bool)]
+    ids = [e for e in p.index if e in failed and pd.notna(p[e])]
+    return pd.Series({e: 100 * (1 - abs(p[e]) / abs(c.bias_pp[e])) for e in ids}, dtype=float)
+
+
+# %%
+def failure_keys(metrics):
+    return [(f"pct_c_bias_removed_cproxy_{e.lower()}_pct", float(v), "pct")
+            for e, v in cproxy_bias_removed(metrics).items()]
+
+# %% [markdown]
 # **`failure_summary`** writes one sentence per scenario from the same cells: how many graded methods fail and
-# on what, the range of the failing biases, and, for C-proxy, how much of C's bias the proxy removes.
+# on what, which of them are borderline, the range of the failing biases, and, for C-proxy, how much of C's bias
+# the proxy removes (`cproxy_bias_removed`). In a scenario where every method passes, it names the largest
+# |bias| and says when that cell is borderline. `_range` writes the "from … to …" part.
 
 # %%
 def _range(values, nd=2, sign="+"):
@@ -1795,6 +1821,7 @@ def _range(values, nd=2, sign="+"):
     return f"{values[lo]:{sign}.{nd}f} pp ({lo}) to {values[hi]:{sign}.{nd}f} pp ({hi})"
 
 
+# %%
 def failure_summary(metrics):
     status, lines = cell_status(metrics), []
     for s in [s for s in ("A", "B", "C", "Cproxy") if s in metrics.index.get_level_values("scenario")]:
@@ -1805,25 +1832,28 @@ def failure_summary(metrics):
         label = BREAKDOWN[s].split(";")[0].split(",")[0]
         if not failed:
             worst = metrics.xs(s, level="scenario").loc[graded.index, "bias_pp"].abs()
+            near = ", borderline" if st.loc[worst.idxmax(), "borderline"] else ""
             lines.append(f"{name} ({label}): all {len(graded)} graded methods pass; the largest |bias| is "
-                         f"{worst.max():.2f} pp ({worst.idxmax()}), inside the ±{TIE_BAND_PP:.2f} pp band.")
+                         f"{worst.max():.2f} pp ({worst.idxmax()}{near}), inside the ±{TIE_BAND_PP:.2f} pp band.")
             continue
         m = metrics.xs(s, level="scenario").loc[failed]
         on_bias = int((~m.pass_bias.astype(bool)).sum())
         how = "all on bias" if on_bias == len(failed) else f"{on_bias} of them on bias"
-        text = f"{name} ({label}): {len(failed)} of {len(graded)} graded methods fail, {how}, from {_range(m.bias_pp)}"
+        near = [e for e in failed if st.loc[e, "borderline"]]
+        near = f" ({', '.join(near)} borderline)" if near else ""
+        text = (f"{name} ({label}): {len(failed)} of {len(graded)} graded methods fail{near}, {how}, "
+                f"from {_range(m.bias_pp)}")
         cov = m.coverage_pct.dropna()
         if len(cov):
             text += f"; their 95% CIs cover the truth in {cov.min():.0f}% to {cov.max():.0f}% of draws"
-        if s == "Cproxy" and "C" in metrics.index.get_level_values("scenario"):
-            c_bias = metrics.xs("C", level="scenario").loc[failed, "bias_pp"]
-            text += (f". Keeping `dormant` removes {100 * (1 - m.bias_pp.abs() / c_bias.abs()).min():.0f}% to "
-                     f"{100 * (1 - m.bias_pp.abs() / c_bias.abs()).max():.0f}% of C's bias, not all of it")
+        removed = cproxy_bias_removed(metrics).reindex(failed).dropna() if s == "Cproxy" else pd.Series(dtype=float)
+        if len(removed):
+            text += f". Keeping `dormant` removes {removed.min():.0f}% to {removed.max():.0f}% of C's bias, not all of it"
         lines.append(text + ".")
     return lines
 
 
-__all__ += ["BREAKDOWN", "failure_annotations", "failure_summary"]
+__all__ += ["BREAKDOWN", "failure_annotations", "cproxy_bias_removed", "failure_keys", "failure_summary"]
 
 # %% [markdown]
 # ## Interaction screen [A2] (spec §4.2) and power [A4] (spec §4.4)
