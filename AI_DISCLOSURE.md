@@ -50,7 +50,30 @@ For each tool, say:
 
 ## Adi
 
-<!-- To be filled by Adi. -->
+*Covers my work through 2026-12-05. I will update it before the 12-07 deck freeze.*
+
+- **Tool and version:**
+  - Claude Code extension 2.1.332 in VS Code 1.141.0 (macOS), with Claude Sonnet 5.5 (`claude-sonnet-5-5`).
+  - I used no AI tool other than Claude.
+- **Used for:**
+  - **Setup.** Installing the Python environment, GitHub CLI and OpenMP library on my Mac (#2).
+  - **Code, tests and notebook text.**
+    - The causal graphs, identification checks and figures in notebook section 2 (#22, PR #68).
+    - The DoWhy estimators and reference rows R0 to R2 and E1 to E4 in `toolkit.py`, with their tests (#9, PR #80). Ryan's review found a bug in that code, and his PR #88 carries the fix.
+    - The refuter code and table in notebook section 4 (#23, PR #95).
+  - **Explanations.** Claude explained modelling choices to me (for example, which edges the DAG should have). I made the choices.
+  - **Writing.** Ticket plans, pull-request descriptions and issue comments.
+- **How the output was verified:**
+  - **Numbers.** I reran the notebooks I touched with `RUN_MODE=dev`. Seeded runs give identical numbers when repeated. Draw-0 estimates for R0 to R2 and E1 to E4 were checked against hand computations in the tests.
+  - **Tests.**
+    - `uv run pytest -q` and `scripts/check_notebooks.py` pass. CI runs the same checks on every pull request.
+    - For #9, tests compare each estimator with a hand calculation, with DoWhy's own output column, and with the DAG's backdoor set.
+    - While building #9 we found a DoWhy behaviour that the spec's Appendix B does not list: a reused model keeps and reuses its propensity-score column. The code now builds a fresh model for each call, and a test covers it. I raised this with Ryan on PR #80.
+  - **API calls.** Claude read the installed package source for the DoWhy refuters and checked each call against it.
+  - **Oversight.**
+    - I chose each ticket and design decision.
+    - I told Claude when to push, open a pull request and merge. PR #68 was merged on my instruction. I closed PR #80 in favour of Ryan's #88.
+    - Neither of us changed `docs/spec.md`.
 
 ## Hoon
 

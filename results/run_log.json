@@ -1,0 +1,22 @@
+{
+  "git_hash": "757a06a9fc9ed1932351005d6b38368fdff1bff6",
+  "packages": {
+    "dowhy": "0.14",
+    "econml": "0.17.1",
+    "causalml": "0.15.5",
+    "lightgbm": "4.7.0",
+    "scikit-learn": "1.9.1",
+    "numpy": "2.4.6",
+    "pandas": "3.1.1",
+    "scipy": "1.15.3",
+    "statsmodels": "0.15.0",
+    "joblib": "1.6.0"
+  },
+  "python": "3.12.13",
+  "machine": "Apple M4, 10 cores, macOS-26.5.2-arm64-arm-64bit",
+  "n_workers": 9,
+  "units_computed": 201,
+  "start": "2026-12-04T22:25:02+00:00",
+  "end": "2026-12-04T22:34:49+00:00",
+  "runtime_min": 9.78
+}
