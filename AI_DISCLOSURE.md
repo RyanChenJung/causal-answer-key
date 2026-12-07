@@ -11,11 +11,12 @@ For each tool, say:
 
 ## Ryan
 
-*Covers my work through 2026-11-29. I will update it before the 12-07 deck freeze.*
+*Covers my work through 2026-12-06. I will add the 12-07 numbers freeze and the final export before the deck freeze.*
 
 - **Tool and version:**
-  - Claude Code 2.1.330 in the Claude desktop app 6.28899.6 (macOS), with Claude Opus 5.5 (`claude-opus-5-5`) for all main work and every review agent.
+  - Claude Code 2.1.330 to 2.1.335 in the Claude desktop app 6.28899.6 to 18.35363.2 (macOS), with Claude Opus 5.5 (`claude-opus-5-5`) for all main work and every review agent.
   - During planning, Claude Code also ran three short helper agents on smaller models: one on Claude Sonnet 5.5 (a web search on package versions) and two on Claude Haiku 5.5 (reading dataset web pages).
+  - From 11-29 on, Claude Code also read the shared deck through the desktop app's Google Drive connector (read only). From 12-05 on, it built my slides with a local python-pptx script.
   - I used no AI tool other than Claude.
 - **Used for:**
   - **Planning.** Claude summarized the course lectures and compared candidate datasets, which led to Karlan and List (2007).
@@ -26,27 +27,33 @@ For each tool, say:
     - Notebook sections 0, 2, 3.1, 3.2 and 3.4.
     - The data-file provenance check (#58).
     - The toolkit's benchmark helpers: the OSRCT sampler, the nuisance models, the EconML and CausalML candidates, and the draw diagnostics (#59 to #64).
-  - **Reviews** of Hoon's five pull requests (#69 to #73), as his review partner.
-  - **Writing.** Pull-request descriptions, issue comments, spec amendments and team messages.
+    - From 11-29 to 12-06: the metrics and go-to rule (#76, #90), section 3.3's factorial analysis (#77), the graph refutation and BIC comparison (#78), the section 3 conclusion (#79), limitations and references (#82), the fixes to the DoWhy estimators after my review of Adi's #80 (#88), the smoke test and nuisance quality (#89), the key check `scripts/check_keys.py` (#92), section 8 (#93), the production run (#94), and the fixes from the export rehearsal (issue #44).
+  - **Slides and talk.** My slides 1 to 3 and a draft of the talk script. The script that builds the slides reads most of their numbers from `results/key_numbers.csv`, and Claude Code checked every number on them against that file.
+  - **Reviews** of Hoon's pull requests as his review partner: #69 to #73, #83, #84, #96 and #97. Also my review of Adi's #80, which led to #88.
+  - **Writing.** Pull-request descriptions, issue comments, spec amendments (#74, #81), PM check-ins and team messages.
 - **How the output was verified:**
   - **Numbers.** Claude Code reran every notebook section I own on my Mac.
     - Each number matches the value the spec records: the §3 answer key, the §6.3 scenario table, and the §4.2 and §4.4 pilot values, which Claude also produced while drafting the spec.
     - The dollars per letter match the paper's Table 2A.
     - At setup, `scripts/validate_karlan_list.py` checked our data against the paper's Tables 1 and 2A, and #58 showed that the file is byte-identical to the Dataverse original.
   - **Tests.**
-    - Every pull request that added toolkit code (#56, #59 to #64 and #67) added unit tests. A1's notebook code is checked by asserts in the notebook and by `tests/test_data.py`.
+    - Every pull request that added toolkit code (#56, #59 to #64, #67, #76 and #88 to #90) added unit tests. A1's notebook code is checked by asserts in the notebook and by `tests/test_data.py`.
     - For #59 to #64 and #67, a Claude review agent also planted faults one at a time and checked that a test failed.
   - **Reviews before merging.**
     - Before #59 to #64 and #67, three or four Claude agents each reviewed the change from one angle (spec, statistics, notebook conventions, planted faults). A skeptic agent tried to refute each finding, and Claude Code fixed the ones that held up.
     - For Hoon's pull requests, one agent per pull request reviewed and reran it, and a second tried to refute each finding. I read the reviews before posting them.
+  - **The production run and the export rehearsal.**
+    - The 50-draw production cache (#94) was checked against the 12-03 rehearsal run: every estimate and interval is bit-identical.
+    - On 12-06, Claude Code ran the full export in `RUN_MODE=cache` on the production Mac, once on `main` and once with the open pull requests merged locally. Four review agents then checked the HTML, every number on the deck against `key_numbers.csv`, the figures, and the merge state; a second agent tried to refute each finding.
   - **CI and partner review.**
     - CI (GitHub Actions) runs the tests and notebook checks on every pull request and every push to main, and it must pass before a merge.
     - Hoon reran and approved seven of my pull requests (#57 and #59 to #64), using Claude Code with Claude Opus 5.5 himself.
     - #56, #58, #66 and #67 merged without a partner approval. Of these, only #67 (power and dollars) feeds the final numbers.
+    - Later, Hoon approved #76 to #79, #82, #93 and #94, and Hoon and Yuta approved the spec amendments #74 and #81. #75 (this file), #88, #89, #90 and #92 merged with no partner review; all but #75 and #92 (the key check) feed the final numbers, and each had the multi-agent review described above.
   - **Oversight.**
     - I chose every ticket and design decision, and I gave the go-ahead for every merge except #56.
     - Within a ticket, Claude Code ran in auto mode: it committed, pushed, opened pull requests and posted routine comments without asking each time.
-    - From my reviews of Hoon's pull requests (11-29) on, every review, amendment and team decision was posted only after I read the draft.
+    - From my reviews of Hoon's pull requests (11-29) on, every review, amendment and team decision was posted only on my go-ahead, almost always after I read the draft.
 
 ## Adi
 

@@ -17,6 +17,7 @@ def test_assembled_notebook_follows_section_order():
     code = [c for c in nb.cells if c.cell_type == "code"]
 
     assert nb.cells[0].source.startswith("# Answer Key")
+    assert nb.metadata["title"] == "Team 7: Answer Key"  # the HTML <title>
     # Sections 1 to 10 in order, and no other level-2 heading (toolkit headings sit one level down).
     assert re.findall(r"^## (\S+)", markdown, re.MULTILINE) == [f"{n}." for n in range(1, 11)]
     assert not any("toolkit-import" in c.metadata.get("tags", []) for c in nb.cells)
