@@ -50,10 +50,10 @@ Filled in before submission from the closed issues and merged PRs.
 
 | Member | Main contributions |
 |---|---|
-| Ryan | |
-| Adi | |
-| Hoon | |
-| Yuta | |
+| Ryan | Stream A lead and PM; review partner: Hoon; speaker 1 (slides 1 to 3). Wrote, locked and amended the spec (#5, #74, #81); repo setup. Sections 2 and 3: data and answer key (#57, #64, #67, #77). Section 4.2: graph refutation (#78). Benchmark: sampler, nuisance helpers, E8 to E12, draw diagnostics (#59 to #63), fixes to Adi's C3 code (#88), smoke test (#89), metrics and go-to rule (#76, #90), production run (#94). Sections 8 to 10: go-to verdict, limitations and references (#82, #93); intro and assembly (#56); numbers freeze (#92, #102); export fixes (#100, #103). Reviewed 10 PRs, 9 of them Hoon's. |
+| Adi | Stream B lead; review partner: Yuta; speaker 3 (slides 7 to 9) and backup screen sharer. Section 4.1: nine-node DAG, DoWhy identification, scenario C's true and convenient graphs, fig03 and fig04 (#68). Toolkit: reference rows R0 to R2 and DoWhy estimators E1 to E4, guarding against DoWhy's reused propensity scores (#9; written in #80, merged in #88). Section 6: refuters for E1, E8 and E9 (#95); diagnostics cross-tab, fig06, opening question and conclusion (#101). Reviewed 1 PR: approved Yuta's sensitivity analysis after rerunning it (#99). |
+| Hoon | Stream D lead and deck lead; review partner: Ryan; speaker 4 (slides 10 and 11) and screen sharer. Section 5: EconML S, T and X learners (#69); benchmark loop with run modes, parallel units and resume (#70); OSRCT diagram, overlap figures and slide-5 numbers (#72); scoreboard tables, fig05, cross-package agreement and CI audit (#84); failure annotations and final fig05 (#97). Section 7: red versus blue and simple policy (#71); ML targeting contrast and power (#73); section 8.2 references (#96). Deck template and outline (#17). Reviewed 17 PRs, all Ryan's, one change request (#78). |
+| Yuta | Stream C lead; review partner: Adi; speaker 2 (slides 4 to 6). Section 5: bridge cells that rebuild FWL, DML and AIPW by hand and match the library estimates (#85); RCT smoke test and the section 5.3 RCT table (#91), then its CarPricing columns and section 5's opening question and conclusion (#86). Section 6.2: sensitivity analysis on C draw 0, with sensitivity_C0.csv, fig07 and the robustness-value keys (#99). Integrator-backup assembly dry run (#45). Reviewed 2 PRs: approved spec amendments #74 and #81. |
 
 ## AI use
 
