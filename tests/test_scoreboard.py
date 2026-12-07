@@ -355,7 +355,7 @@ def test_failure_summary_is_written_from_the_cells():
     assert b == ("B (model misspecification): all 12 graded methods pass; the largest |bias| is 0.00 pp (E1), "
                  "inside the ±0.13 pp band.")
     assert c == ("C (unmeasured confounding): 12 of 12 graded methods fail, all on bias, from +0.60 pp (E1) to "
-                 "+0.80 pp (E9); their 95% CIs cover the truth in 8% to 26% of draws.")
+                 "+0.80 pp (E9); the 4 candidates' 95% CIs cover the truth in 8% to 26% of draws.")
     assert cproxy == ("C-proxy (unmeasured confounding): 4 of 4 graded methods fail, all on bias, from +0.20 pp (E9) "
                       "to +0.30 pp (E1); their 95% CIs cover the truth in 86% to 94% of draws. Keeping `dormant` "
                       "removes 50% to 75% of C's bias, not all of it.")  # E1: 0.3 of 0.6 left; E9: 0.2 of 0.8
