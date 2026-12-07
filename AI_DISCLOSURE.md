@@ -27,7 +27,7 @@ For each tool, say:
     - Notebook sections 0, 2, 3.1, 3.2 and 3.4.
     - The data-file provenance check (#58).
     - The toolkit's benchmark helpers: the OSRCT sampler, the nuisance models, the EconML and CausalML candidates, and the draw diagnostics (#59 to #64).
-    - From 11-29 to 12-06: the metrics and go-to rule (#76, #90), section 3.3's factorial analysis (#77), the graph refutation and BIC comparison (#78), the section 3 conclusion (#79), limitations and references (#82), the fixes to the DoWhy estimators after my review of Adi's #80 (#88), the smoke test and nuisance quality (#89), the key check `scripts/check_keys.py` (#92), section 8 (#93), the production run (#94), and the fixes from the export rehearsal (issue #44).
+    - From 11-29 to 12-06: the metrics and go-to rule (#76, #90), section 3.3's factorial analysis (#77), the graph refutation and BIC comparison (#78), the section 3 conclusion (#79), limitations and references (#82), the fixes to the DoWhy estimators after my review of Adi's #80 (#88), the smoke test and nuisance quality (#89), the key check `scripts/check_keys.py` (#92), section 8 (#93), the production run (#94), and the fixes from the export rehearsal (#44, PR #100).
   - **Slides and talk.** My slides 1 to 3 and a draft of the talk script. The script that builds the slides reads most of their numbers from `results/key_numbers.csv`, and Claude Code checked every number on them against that file.
   - **Reviews** of Hoon's pull requests as his review partner: #69 to #73, #83, #84, #96 and #97. Also my review of Adi's #80, which led to #88.
   - **Writing.** Pull-request descriptions, issue comments, spec amendments (#74, #81), PM check-ins and team messages.
