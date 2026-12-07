@@ -1759,10 +1759,9 @@ BREAKDOWN = {
 }
 
 # %% [markdown]
-# **`failure_annotations`** lists every graded cell that fails (`cell_status`), with the criteria it fails,
-# their values and its scenario's breakdown item. Bias is in pp against the ±`TIE_BAND_PP` band, coverage in %
-# against 90%, the SE ratio against [0.9, 1.6] (§6.9). " (borderline)" is added when the fail could flip within
-# 2 MC SEs (`cell_status`). `_what_failed` writes one cell's entry.
+# **`_what_failed`** writes one failing cell's "What failed" entry: the criteria it fails and their values. Bias is
+# in pp against the ±`TIE_BAND_PP` band, coverage in % against 90%, the SE ratio against [0.9, 1.6] (§6.9).
+# " (borderline)" is added when the fail could flip within 2 MC SEs (`cell_status`).
 
 # %%
 def _what_failed(m, borderline=False):
@@ -1775,6 +1774,9 @@ def _what_failed(m, borderline=False):
         out.append(f"SE ratio {m.se_ratio:.2f}")
     return "; ".join(out) + (" (borderline)" if borderline and out else "")
 
+# %% [markdown]
+# **`failure_annotations`** lists every graded cell that fails (`cell_status`), with what failed (`_what_failed`)
+# and the Week 7 breakdown item its scenario stresses (spec §6.13).
 
 # %%
 def failure_annotations(metrics):
@@ -1803,6 +1805,8 @@ def cproxy_bias_removed(metrics):
     ids = [e for e in p.index if e in failed and pd.notna(p[e])]
     return pd.Series({e: 100 * (1 - abs(p[e]) / abs(c.bias_pp[e])) for e in ids}, dtype=float)
 
+# %% [markdown]
+# **`failure_keys`** turns `cproxy_bias_removed` into `record_key` rows, one `pct_c_bias_removed_cproxy_<id>_pct` each.
 
 # %%
 def failure_keys(metrics):
@@ -1810,16 +1814,20 @@ def failure_keys(metrics):
             for e, v in cproxy_bias_removed(metrics).items()]
 
 # %% [markdown]
-# **`failure_summary`** writes one sentence per scenario from the same cells: how many graded methods fail and
-# on what, which of them are borderline, the range of the failing biases, and, for C-proxy, how much of C's bias
-# the proxy removes (`cproxy_bias_removed`). In a scenario where every method passes, it names the largest
-# |bias| and says when that cell is borderline. `_range` writes the "from … to …" part.
+# **`_range`** writes the "… to …" range in a `failure_summary` sentence: the lowest and the highest value, each
+# with its id.
 
 # %%
 def _range(values, nd=2, sign="+"):
     lo, hi = values.idxmin(), values.idxmax()
     return f"{values[lo]:{sign}.{nd}f} pp ({lo}) to {values[hi]:{sign}.{nd}f} pp ({hi})"
 
+# %% [markdown]
+# **`failure_summary`** writes one sentence per scenario from the same cells: how many graded methods fail and
+# on what, which of them are borderline, the range of the failing biases, and, for C-proxy, how much of C's bias
+# the proxy removes (`cproxy_bias_removed`). In a scenario where every method passes, it names the largest
+# |bias| and says when that cell is borderline. Only the candidates have CIs (§6.7), so the coverage clause
+# names them when other methods also fail.
 
 # %%
 def failure_summary(metrics):
@@ -1845,7 +1853,8 @@ def failure_summary(metrics):
                 f"from {_range(m.bias_pp)}")
         cov = m.coverage_pct.dropna()
         if len(cov):
-            text += f"; their 95% CIs cover the truth in {cov.min():.0f}% to {cov.max():.0f}% of draws"
+            whose = "their" if len(cov) == len(failed) else f"the {len(cov)} candidates'"
+            text += f"; {whose} 95% CIs cover the truth in {cov.min():.0f}% to {cov.max():.0f}% of draws"
         removed = cproxy_bias_removed(metrics).reindex(failed).dropna() if s == "Cproxy" else pd.Series(dtype=float)
         if len(removed):
             text += f". Keeping `dormant` removes {removed.min():.0f}% to {removed.max():.0f}% of C's bias, not all of it"
