@@ -84,28 +84,33 @@ For each tool, say:
 
 ## Hoon
 
-*Covers my work through 2026-12-01. I will update it before the 12-07 deck freeze.*
+*Covers my work through the deck update on 2026-12-07. The deck freeze (21:00 CST) and the upload follow it.*
 
 - **Tool and version:**
-  - Claude Code 2.1.333 (macOS terminal), with Claude Opus 5.5 (`claude-opus-5-5`) for all main work.
+  - Claude Code 2.1.330 to 2.1.337 (macOS terminal), with Claude Opus 5.5 (`claude-opus-5-5`) for all main work.
   - Claude Code also ran review and checking agents, each on Claude Opus 5.5.
+  - Claude Code's Google Drive connector, read only, to read the team deck's text after each change. Its web search and fetch tools, read only.
   - I used no AI tool other than Claude.
 - **Used for:**
   - **Code, tests and text** of my stream D and C tickets:
     - the EconML S, T and X learners (#69, C4a) and the benchmark loop with its run modes, parallel units and resume (#70, C7), each with unit tests;
     - the red-versus-blue analysis (#71, D1), the ML targeting contrast (#73, D2) and the OSRCT figures and slide-5 numbers (#72, D3);
+    - the scoreboard tables, fig05, cross-package agreement and CI audit (#84, D4a), the section-8.2 references in 05 (#96), and the failure annotations and final fig05 (#97, D4b);
     - the deck template and slide outline (#17, D5a).
-  - **Fixes after review.** Claude Code made the changes Ryan asked for on #69 to #73 and resolved the merges between my stacked branches and main.
-  - **Reviews** of my teammates' pull requests: #57, #59 to #64, #74, #76 to #79, #81 and #82. For each, review agents reran the code and recomputed the numbers, and Claude Code drafted the review.
+  - **Fixes after review.** Claude Code made the changes Ryan asked for on #69 to #73, #84 and #97, and resolved the merges between my branches and main.
+  - **Slides.** Claude Code wrote a python-pptx script (kept outside the repo) that builds my 15 slides (7 to 11 and backups B1 to B8) with every number read from `key_numbers.csv` and the results files, and rebuilt them on `results-v1`. It imported them into the team deck in Chrome, by scripted clicks and keys, on my instruction; I chose the file in the last import myself. It touched only my 15 slides.
+  - **Talk.** The speaker notes for slides 10 and 11 and a short talk script with a Q&A sheet.
+  - **Reviews** of my teammates' pull requests: #57, #59 to #64, #74, #76 to #79, #81, #82, #93, #94 and #103. For each, review agents reran the code and recomputed the numbers, and Claude Code drafted the review.
   - **Writing.** Pull-request descriptions, review replies and issue comments.
 - **How the output was verified:**
-  - **Numbers.** Every notebook section I own was rerun in dev mode, and every number in its text, figures and `key_numbers.csv` comes from that run. Statements that rest on a library's behaviour (DoWhy, EconML, CausalML) were checked against the installed package's source.
+  - **Numbers.** Every notebook section I own was rerun, and every number in its text, figures and `key_numbers.csv` comes from that run. Statements that rest on a library's behaviour (DoWhy, EconML, CausalML) were checked against the installed package's source.
   - **Tests and planted faults.**
-    - The toolkit code in #69 and #70 has unit tests, and CI runs them on every pull request.
-    - For #69 and #70, Claude Code planted faults one at a time and checked that a test failed, then removed each one. Every planted fault turned a test red. The one fault that was not planted, because no test could catch it, is named in the #70 commit message.
+    - The toolkit code in #69, #70, #84 and #97 has unit tests, and CI runs them on every pull request.
+    - For #69, #70, #84 and #97, Claude Code planted faults one at a time and checked that a test failed, then removed each one. Every planted fault turned a test red. The one fault that was not planted in #70, because no test could catch it, is named in its commit message.
     - #71 to #73 have no unit tests. Their checks are asserts in the notebook, `scripts/check_notebooks.py` and a rerun of each section.
+  - **Slides.** The script reads every number from the `results-v1` files; no slide number was typed by hand. Each build was rendered to PDF and checked page by page. After each import, the deck's slide order and my slides' text and notes were checked in the browser and in Drive's copy.
   - **Reviews of teammates' work.** The review agents recomputed key numbers with their own code and planted faults in the code under review. Claude Code checked each finding it posted against the code before posting.
-  - **Partner review and CI.** Ryan reviewed and reran all five of my pull requests (#69 to #73) before approving, and CI must pass before a merge.
+  - **Partner review and CI.** Ryan reviewed and reran all my pull requests before approving, and CI must pass before a merge.
   - **Oversight.**
     - I chose to have Claude Code fix the review findings, post my reviews and merge my approved pull requests after CI. It reported each step to me, and I pushed every branch myself.
     - The design decisions are the team's and the spec's. Where Claude Code had to choose (for example the wording of a caveat), it said so in the pull request.
