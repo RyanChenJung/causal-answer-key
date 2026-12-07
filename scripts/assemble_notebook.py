@@ -26,6 +26,7 @@ OUT = BUILD / "Team7_AnswerKey.ipynb"
 SECTIONS = ["01_answer_key", "02_structure", "03_benchmark", "04_refute_sensitivity",
             "05_heterogeneity", "06_conclusion"]
 TAG = "toolkit-import"
+TITLE = "Team 7: Answer Key"
 HEADING = re.compile(r"^(#{1,5}) ", re.MULTILINE)
 
 
@@ -51,6 +52,7 @@ def section_cells(name):
 def assemble():
     intro = nbformat.read(NOTEBOOKS / "00_intro.ipynb", as_version=4)
     nb = nbformat.v4.new_notebook(metadata=intro.metadata)
+    nb.metadata["title"] = TITLE  # nbconvert uses it as the HTML <title>; it would say "Notebook"
     nb.cells = intro.cells + toolkit_cells() + [c for s in SECTIONS for c in section_cells(s)]
     for i, cell in enumerate(nb.cells):
         cell.id = f"cell-{i:03d}"  # the sources reuse ids; the merged notebook needs unique ones
