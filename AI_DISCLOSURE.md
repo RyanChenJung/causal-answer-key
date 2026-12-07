@@ -11,12 +11,13 @@ For each tool, say:
 
 ## Ryan
 
-*Covers my work through 2026-12-06. I will add the 12-07 numbers freeze and the final export before the deck freeze.*
+*Covers my work through the final export on 2026-12-07. The Canvas upload and the `submission` tag follow it (#55).*
 
 - **Tool and version:**
   - Claude Code 2.1.330 to 2.1.335 in the Claude desktop app 6.28899.6 to 18.35363.2 (macOS), with Claude Opus 5.5 (`claude-opus-5-5`) for all main work and every review agent.
   - During planning, Claude Code also ran three short helper agents on smaller models: one on Claude Sonnet 5.5 (a web search on package versions) and two on Claude Haiku 5.5 (reading dataset web pages).
   - From 11-29 on, Claude Code also read the shared deck through the desktop app's Google Drive connector (read only). From 12-05 on, it built my slides with a local python-pptx script.
+  - On 12-03, Claude Code also made one read-only search of my Outlook calendar, and on 12-05 one of my Teams chat, through the desktop app's Microsoft 365 connector.
   - I used no AI tool other than Claude.
 - **Used for:**
   - **Planning.** Claude summarized the course lectures and compared candidate datasets, which led to Karlan and List (2007).
@@ -28,6 +29,7 @@ For each tool, say:
     - The data-file provenance check (#58).
     - The toolkit's benchmark helpers: the OSRCT sampler, the nuisance models, the EconML and CausalML candidates, and the draw diagnostics (#59 to #64).
     - From 11-29 to 12-06: the metrics and go-to rule (#76, #90), section 3.3's factorial analysis (#77), the graph refutation and BIC comparison (#78), the section 3 conclusion (#79), limitations and references (#82), the fixes to the DoWhy estimators after my review of Adi's #80 (#88), the smoke test and nuisance quality (#89), the key check `scripts/check_keys.py` (#92), section 8 (#93), the production run (#94), and the fixes from the export rehearsal (#44, PR #100).
+    - On 12-07: the numbers freeze (#37, PR #102), which ran the production export, added 162 keys with `record_key` so that every number on the deck has a key or follows from keys or spec constants (603 keys in all), and tagged `results-v1`; the text-only fixes before the final export (#103), including the E1 default-CI cell that §6.7 asks for; and the final export (#55).
   - **Slides and talk.** My slides 1 to 3 and a draft of the talk script. The script that builds the slides reads most of their numbers from `results/key_numbers.csv`, and Claude Code checked every number on them against that file.
   - **Reviews** of Hoon's pull requests as his review partner: #69 to #73, #83, #84, #96 and #97. Also my review of Adi's #80, which led to #88.
   - **Writing.** Pull-request descriptions, issue comments, spec amendments (#74, #81), PM check-ins and team messages.
@@ -45,13 +47,19 @@ For each tool, say:
   - **The production run and the export rehearsal.**
     - The 50-draw production cache (#94) was checked against the 12-03 rehearsal run: every estimate and interval is bit-identical.
     - On 12-06, Claude Code ran the full export in `RUN_MODE=cache` on the production Mac, once on `main` and once with the open pull requests merged locally. Four review agents then checked the HTML, every number on the deck against `key_numbers.csv`, the figures, and the merge state; a second agent tried to refute each finding.
+  - **The numbers freeze and the final export (12-07).**
+    - The freeze ran the full export three times on the production Mac. The second and third runs only added keys: every earlier value, `refuters.csv`, `sensitivity_C0.csv` and all 12 figures are byte-identical across the three.
+    - Claude Code then read the shared deck as it stood at the freeze and checked all 495 numbers in its slides, speaker notes and fig07: each one has a key, follows from keys, or is a spec constant, with 0 mismatches.
+    - For #103, four review agents checked the diff and the new HTML, and skeptic agents tried to refute their findings. After the final export, every file under `results/` is byte-identical to `results-v1`.
   - **CI and partner review.**
     - CI (GitHub Actions) runs the tests and notebook checks on every pull request and every push to main, and it must pass before a merge.
     - Hoon reran and approved seven of my pull requests (#57 and #59 to #64), using Claude Code with Claude Opus 5.5 himself.
     - #56, #58, #66 and #67 merged without a partner approval. Of these, only #67 (power and dollars) feeds the final numbers.
     - Later, Hoon approved #76 to #79, #82, #93 and #94, and Hoon and Yuta approved the spec amendments #74 and #81. #75 (this file), #88, #89, #90 and #92 merged with no partner review; all but #75 and #92 (the key check) feed the final numbers, and each had the multi-agent review described above.
+    - On 12-07, #100 and #102 merged with no partner review: #100 after its 12-hour window (§13) passed, and #102 at the 10:45 CST deadline I set when I opened it at 09:41, so that `results-v1` was tagged in time for the deck. Both feed the final numbers, and each had the multi-agent review described above.
   - **Oversight.**
     - I chose every ticket and design decision, and I gave the go-ahead for every merge except #56.
+    - On 12-07, as PM, I merged four teammates' pull requests (#97, #99, #86 and #101) before the freeze run, because §16 gives an unmerged core item to the PM. #97 had my approval and #99 had Adi's; #86 and #101 had no partner review, and before merging I checked that each merged cleanly and passed the tests.
     - Within a ticket, Claude Code ran in auto mode: it committed, pushed, opened pull requests and posted routine comments without asking each time.
     - From my reviews of Hoon's pull requests (11-29) on, every review, amendment and team decision was posted only on my go-ahead, almost always after I read the draft.
 
