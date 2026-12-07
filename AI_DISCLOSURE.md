@@ -56,7 +56,7 @@ For each tool, say:
     - Hoon reran and approved seven of my pull requests (#57 and #59 to #64), using Claude Code with Claude Opus 5.5 himself.
     - #56, #58, #66 and #67 merged without a partner approval. Of these, only #67 (power and dollars) feeds the final numbers.
     - Later, Hoon approved #76 to #79, #82, #93 and #94, and Hoon and Yuta approved the spec amendments #74 and #81. #75 (this file), #88, #89, #90 and #92 merged with no partner review; all but #75 and #92 (the key check) feed the final numbers, and each had the multi-agent review described above.
-    - On 12-07, #100 and #102 merged with no partner review: #100 after its 12-hour window (§13) passed, and #102 at the 10:45 CST deadline I set when I opened it at 09:41, so that `results-v1` was tagged in time for the deck. Both feed the final numbers, and each had the multi-agent review described above.
+    - On 12-07, #100 and #102 merged with no partner review: #100 after its 12-hour window (§13) passed, and #102 at the 10:45 CST deadline I set when I opened it at 09:41, so that `results-v1` was tagged in time for the deck. Both feed the final numbers, and each had the multi-agent review described above. Hoon approved #103.
   - **Oversight.**
     - I chose every ticket and design decision, and I gave the go-ahead for every merge except #56.
     - On 12-07, as PM, I merged four teammates' pull requests (#97, #99, #86 and #101) before the freeze run, because §16 gives an unmerged core item to the PM. #97 had my approval and #99 had Adi's; #86 and #101 had no partner review, and before merging I checked that each merged cleanly and passed the tests.
