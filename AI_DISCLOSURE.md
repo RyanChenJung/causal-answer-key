@@ -57,10 +57,12 @@ For each tool, say:
 
 ## Adi
 
-*Covers my work through 2026-12-05. I will update it before the 12-07 deck freeze.*
+*Covers my work through the 12-07 deck update.*
 
 - **Tool and version:**
   - Claude Code extension 2.1.332 in VS Code 1.141.0 (macOS), with Claude Sonnet 5.5 (`claude-sonnet-5-5`).
+  - One Claude Code session ran from 11-29 to 12-07, always on version 2.1.332 and Sonnet 5.5, as the session log shows.
+  - Claude Code's Google Drive connector, read-only: it searched the team drive and read the team deck.
   - I used no AI tool other than Claude.
 - **Used for:**
   - **Setup.** Installing the Python environment, GitHub CLI and OpenMP library on my Mac (#2).
@@ -68,6 +70,10 @@ For each tool, say:
     - The causal graphs, identification checks and figures in notebook section 2 (#22, PR #68).
     - The DoWhy estimators and reference rows R0 to R2 and E1 to E4 in `toolkit.py`, with their tests (#9, PR #80). Ryan's review found a bug in that code, and his PR #88 carries the fix.
     - The refuter code and table in notebook section 4 (#23, PR #95).
+    - The diagnostics cross-tab, `fig06_diagnostics_crosstab`, the section 6 opening and conclusion, and the E8 sentence in notebook section 6.1 (#35, PR #101).
+    - The Q&A bank, `docs/qa_bank.md`: 25 questions with owners and 30-second answers (#42, PR #107).
+    - Draft speaker notes for slides 4 to 9, kept outside the repo until they go into the deck.
+  - **Reviews and checks.** The review of Yuta's PR #99 (B4), as his review partner, and the assembly dry run (#46).
   - **Explanations.** Claude explained modelling choices to me (for example, which edges the DAG should have). I made the choices.
   - **Writing.** Ticket plans, pull-request descriptions and issue comments.
 - **How the output was verified:**
@@ -77,9 +83,14 @@ For each tool, say:
     - For #9, tests compare each estimator with a hand calculation, with DoWhy's own output column, and with the DAG's backdoor set.
     - While building #9 we found a DoWhy behaviour that the spec's Appendix B does not list: a reused model keeps and reuses its propensity-score column. The code now builds a fresh model for each call, and a test covers it. I raised this with Ryan on PR #80.
   - **API calls.** Claude read the installed package source for the DoWhy refuters and checked each call against it.
+  - **B5 (#35).** The cross-tab reads the production caches. The full notebook ran with `RUN_MODE=dev`, `uv run pytest -q` gave 362 passed, Claude viewed the figure to check the labels, and Ryan's numbers-freeze run wrote `fig06_diagnostics_crosstab`.
+  - **Review of #99.** Claude reran section 6.2 and recomputed the partial R², both robustness values and the bias-adjusted estimate independently of the notebook. All of them matched.
+  - **Q&A bank (#42).** A script checked that every `key_numbers.csv` key named in the answers exists (68 keys) and each stated number was compared with its key. Teammates were asked on the PR to check their own rows.
+  - **Mistakes Claude made, caught before they spread.** It first gave wrong Q&A owner counts in a PR description, and it first reported that the team deck could not be found in Drive. We corrected both.
   - **Oversight.**
     - I chose each ticket and design decision.
-    - I told Claude when to push, open a pull request and merge. PR #68 was merged on my instruction. I closed PR #80 in favour of Ryan's #88.
+    - I told Claude when to push, open a pull request and merge. PRs #68, #95 and #98 were merged on my instruction, and I asked for PRs #101 and #107 to be opened. Ryan merged #101. I closed PR #80 in favour of Ryan's #88.
+    - I approved each review or message before Claude posted it: the approval on #99 and the handover request on #54.
     - Neither of us changed `docs/spec.md`.
 
 ## Hoon
